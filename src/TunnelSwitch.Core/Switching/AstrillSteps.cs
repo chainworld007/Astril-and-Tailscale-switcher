@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Ports;
 
@@ -11,7 +12,8 @@ public sealed class AstrillConnectStep(
     IAstrillController astrill,
     IAstrillAdapter adapter,
     IRouteProbe routes,
-    SwitchTimings timings) : ISwitchStep
+    SwitchTimings timings,
+    ILogger? logger = null) : ISwitchStep
 {
     public string Title => "Connect Astrill";
 
@@ -24,7 +26,12 @@ public sealed class AstrillConnectStep(
 
     public async Task ApplyAsync(CancellationToken ct)
     {
-        if (await TransitionStartedAsync(ct).ConfigureAwait(false)) return;
+        if (await TransitionStartedAsync(ct).ConfigureAwait(false))
+        {
+            logger?.LogDebug("Astrill transition already detected. Skipping the toggle");
+            return;
+        }
+        logger?.LogDebug("{Event} connect attempt {Attempt}", TraceKind.HotkeyAttempt, 1);
         await astrill.PressToggleAsync(ct).ConfigureAwait(false);
         if (await WaitForTunnelAsync(timings.Seconds(15), ct).ConfigureAwait(false))
         {
@@ -33,6 +40,8 @@ public sealed class AstrillConnectStep(
 
         if (!await TransitionStartedAsync(ct).ConfigureAwait(false))
         {
+            logger?.LogWarning("{Event} no Astrill tunnel or route after {DelayMs} ms. Connect attempt {Attempt}",
+                TraceKind.Retry, timings.Seconds(15).TotalMilliseconds, 2);
             await astrill.PressToggleAsync(ct).ConfigureAwait(false);
         }
     }
@@ -90,7 +99,8 @@ public sealed class AstrillConnectStep(
 public sealed class AstrillDisconnectStep(
     IAstrillController astrill,
     IRouteProbe routes,
-    SwitchTimings timings) : ISwitchStep
+    SwitchTimings timings,
+    ILogger? logger = null) : ISwitchStep
 {
     public string Title => "Disconnect Astrill";
 
@@ -106,6 +116,7 @@ public sealed class AstrillDisconnectStep(
         var process = await astrill.ProbeAsync(ct).ConfigureAwait(false);
         if (process.TunnelRunning && process.AppRunning)
         {
+            logger?.LogDebug("{Event} disconnect attempt {Attempt}", TraceKind.HotkeyAttempt, 1);
             await astrill.PressToggleAsync(ct).ConfigureAwait(false);
             if (await WaitForTunnelGoneAsync(timings.Seconds(12), ct).ConfigureAwait(false))
             {
@@ -113,6 +124,8 @@ public sealed class AstrillDisconnectStep(
             }
         }
 
+        logger?.LogWarning("{Event} Astrill helper restart. App running={AppRunning}, tunnel running={TunnelRunning}",
+            TraceKind.Recovery, process.AppRunning, process.TunnelRunning);
         await astrill.RestartHelperServiceAsync(ct).ConfigureAwait(false);
     }
 

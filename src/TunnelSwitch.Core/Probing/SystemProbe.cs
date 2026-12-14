@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Ports;
+using TunnelSwitch.Core.Switching;
 
 namespace TunnelSwitch.Core.Probing;
 
@@ -98,13 +99,19 @@ public sealed class SystemProbe(
     private async Task<T?> TryAsync<T>(Func<Task<T>> probe, string name, List<string> errors)
         where T : class
     {
+        var started = time.GetTimestamp();
         try
         {
-            return await probe().ConfigureAwait(false);
+            var result = await probe().ConfigureAwait(false);
+            var elapsed = time.GetElapsedTime(started);
+            if (elapsed >= TimeSpan.FromSeconds(1))
+                _logger.LogDebug("{Event} {Probe} took {ElapsedMs:0.0} ms", TraceKind.SlowProbe, name, elapsed.TotalMilliseconds);
+            return result;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Probe {Probe} failed", name);
+            _logger.LogWarning(ex, "{Event} {Probe} failed after {ElapsedMs:0.0} ms",
+                TraceKind.ProbeFailed, name, time.GetElapsedTime(started).TotalMilliseconds);
             lock (errors)
             {
                 errors.Add(name);

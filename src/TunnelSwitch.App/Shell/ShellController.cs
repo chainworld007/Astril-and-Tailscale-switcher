@@ -52,6 +52,9 @@ public sealed class ShellController(
         theme.Initialize(Application.Current, settings.Current.Ui.Theme);
         settings.Changed += (_, s) => Application.Current.Dispatcher.BeginInvoke(() =>
         {
+            logger.LogInformation("{Event} launch={LaunchAtLogin}, restore={RestoreMode}, watchdog={Watchdog}, auto repair={AutoRepair}, IP checks={VerifyPublicIp}",
+                TraceKind.SettingsChanged, s.Startup.LaunchAtLogin, s.Startup.RestoreMode, s.Watchdog.Enabled,
+                s.Watchdog.AutoRepair, s.Switching.VerifyPublicIp);
             theme.Apply(s.Ui.Theme);
             ApplyShortcuts(s.Ui.GlobalShortcuts);
         });
@@ -83,12 +86,14 @@ public sealed class ShellController(
         }
     }
 
-    public async Task SwitchAsync(VpnMode mode)
+    public Task SwitchAsync(VpnMode mode) => SwitchAsync(mode, SwitchOrigin.User);
+
+    private async Task SwitchAsync(VpnMode mode, SwitchOrigin origin)
     {
         reconciler.Abort();
         try
         {
-            var result = await coordinator.SwitchAsync(mode, SwitchOrigin.User);
+            var result = await coordinator.SwitchAsync(mode, origin);
             if (result.Outcome == SwitchOutcome.NeedsExitNode)
             {
                 Navigate(AppPage.Settings);
@@ -124,12 +129,33 @@ public sealed class ShellController(
 
     public Task RefreshPublicIpAsync() => poller.RefreshPublicIpAsync();
 
-    public async Task<string> ExportDiagnosticsAsync()
+    public string? OpenLogs()
     {
-        var file = System.IO.Path.Combine(Windows.KnownPaths.DataDirectory, $"diagnostics-{time.GetUtcNow():yyyyMMdd-HHmmss}.json");
         try
         {
-            await System.IO.File.WriteAllTextAsync(file, Diagnostics.Serialize(store.Current));
+            var folder = Windows.KnownPaths.LogDirectory;
+            if (!System.IO.Directory.Exists(folder)) return "No log folder yet.";
+            using var explorer = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder)
+            {
+                UseShellExecute = true,
+            });
+            return null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or System.IO.IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Couldn't open the log folder");
+            return $"Logs are in {Windows.KnownPaths.LogDirectory}";
+        }
+    }
+
+    public async Task<string> ExportDiagnosticsAsync()
+    {
+        var file = System.IO.Path.Combine(Windows.KnownPaths.DataDirectory, $"diagnostics-{time.GetUtcNow():yyyyMMdd-HHmmss-fff}.json");
+        try
+        {
+            var current = store.Current;
+            var report = await Task.Run(() => Diagnostics.Serialize(current, log.Timeline));
+            await System.IO.File.WriteAllTextAsync(file, report);
             return $"Saved to {file}";
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
@@ -244,7 +270,7 @@ public sealed class ShellController(
                     if (coordinator.IsBusy) return new PipeResponse(false, "Another switch is in progress.");
                     if (mode == VpnMode.Tailscale && !settings.Current.Tailscale.ExitNode.IsConfigured)
                         return new PipeResponse(false, "Pick an exit node in Settings first.");
-                    _ = SwitchAsync(mode);
+                    _ = SwitchAsync(mode, SwitchOrigin.Pipe);
                     return new PipeResponse(true, $"Requested {ModeText.Name(mode)}.");
                 });
             default:

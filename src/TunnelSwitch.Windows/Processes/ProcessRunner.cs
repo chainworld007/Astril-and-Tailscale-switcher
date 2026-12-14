@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using TunnelSwitch.Core.Switching;
 
 namespace TunnelSwitch.Windows.Processes;
 
@@ -20,8 +21,39 @@ public interface IProcessRunner
 public sealed class ProcessRunner(ILogger<ProcessRunner>? logger = null) : IProcessRunner
 {
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
+    private enum Command { Other, Status, Up, Down, Set, Create, Delete }
 
     public async Task<ProcessResult> RunAsync(string fileName, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
+    {
+        // Arguments and output can include node addresses, account info and credentials.
+        var command = arguments.FirstOrDefault()?.ToLowerInvariant() switch
+        {
+            "status" => Command.Status, "up" => Command.Up, "down" => Command.Down, "set" => Command.Set,
+            "create" => Command.Create, "delete" => Command.Delete,
+            _ => Command.Other,
+        };
+        var file = Path.GetFileName(fileName);
+        var start = Stopwatch.GetTimestamp();
+        _logger.LogDebug("{Event} {File} {Command}, timeout={TimeoutMs} ms",
+            TraceKind.ProcessStarted, file, command, timeout.TotalMilliseconds);
+        try
+        {
+            var result = await RunCoreAsync(fileName, arguments, timeout, ct).ConfigureAwait(false);
+            _logger.LogDebug("{Event} {File} {Command} in {ElapsedMs:0.0} ms, exit={ExitCode}, stdout={OutputChars} chars, stderr={ErrorChars} chars",
+                TraceKind.ProcessFinished, file, command, Stopwatch.GetElapsedTime(start).TotalMilliseconds,
+                result.ExitCode, result.StdOut.Length, result.StdErr.Length);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{Event} {File} {Command} failed in {ElapsedMs:0.0} ms, timeout={TimedOut}, cancelled={Cancelled}",
+                TraceKind.ProcessFinished, file, command, Stopwatch.GetElapsedTime(start).TotalMilliseconds,
+                ex is TimeoutException, ex is OperationCanceledException);
+            throw;
+        }
+    }
+
+    private static async Task<ProcessResult> RunCoreAsync(string fileName, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken ct)
     {
         var startInfo = new ProcessStartInfo(fileName)
         {
@@ -39,7 +71,6 @@ public sealed class ProcessRunner(ILogger<ProcessRunner>? logger = null) : IProc
         }
 
         using var process = new Process { StartInfo = startInfo };
-        _logger.LogDebug("Running {File} {Arguments}", Path.GetFileName(fileName), string.Join(' ', arguments));
         process.Start();
         var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
         var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
@@ -64,8 +95,6 @@ public sealed class ProcessRunner(ILogger<ProcessRunner>? logger = null) : IProc
             throw new TimeoutException($"{Path.GetFileName(fileName)} didn't finish within {timeout.TotalSeconds:0} s.");
         }
 
-        var result = new ProcessResult(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
-        _logger.LogDebug("{File} exited with {Code}", Path.GetFileName(fileName), result.ExitCode);
-        return result;
+        return new ProcessResult(process.ExitCode, await stdout.ConfigureAwait(false), await stderr.ConfigureAwait(false));
     }
 }

@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using TunnelSwitch.App.Hosting;
 using TunnelSwitch.Core.Ipc;
 using TunnelSwitch.Windows.Ipc;
@@ -132,6 +133,7 @@ public static class ConsoleRunner
     private static async Task<int> SwitchAsync(VpnMode mode)
     {
         using var host = AppHost.CreateBuilder(new AppHostOptions(LogToFile: true, null, ReadOnlyFiles: false)).Build();
+        AppHost.LogSession(host.Services.GetRequiredService<ILogger<SwitchCoordinator>>(), console: true);
         var coordinator = host.Services.GetRequiredService<SwitchCoordinator>();
         var store = host.Services.GetRequiredService<StateStore>();
         var printer = new StagePrinter();

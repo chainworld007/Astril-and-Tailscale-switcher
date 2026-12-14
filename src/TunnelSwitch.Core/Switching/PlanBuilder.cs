@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Ports;
 using TunnelSwitch.Core.Settings;
@@ -6,8 +8,10 @@ using TunnelSwitch.Core.Tailscale;
 namespace TunnelSwitch.Core.Switching;
 
 /// <summary>Builds the four-stage plans from section 4 of the design.</summary>
-public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings)
+public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogger<PlanBuilder>? logger = null)
 {
+    private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
+
     public SwitchPlan Build(VpnMode target, AppSettings settings, Action<PublicIpInfo>? onPublicIp = null) =>
         target switch
         {
@@ -153,14 +157,14 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings)
                 verify: async ct => StepCheck.From((await astrill.ProbeAsync(ct)).AppRunning, "Astrill didn't start."),
                 apply: astrill.LaunchAsync,
                 isSatisfied: async ct => (await astrill.ProbeAsync(ct)).AppRunning),
-            new AstrillConnectStep(astrill, ports.Adapter, ports.Routes, timings),
+            new AstrillConnectStep(astrill, ports.Adapter, ports.Routes, timings, _logger),
         ]);
     }
 
     private SwitchStage TurnOffAstrill(AppSettings settings)
     {
         var astrill = ports.Astrill;
-        var steps = new List<ISwitchStep> { new AstrillDisconnectStep(astrill, ports.Routes, timings) };
+        var steps = new List<ISwitchStep> { new AstrillDisconnectStep(astrill, ports.Routes, timings, _logger) };
         if (settings.Astrill.CloseAppInTailscaleMode)
         {
             steps.Add(new DelegateStep("Close Astrill", T(15),
@@ -198,8 +202,10 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings)
                             await service.StartAsync(ct);
                             return;
                         }
-                        catch (Exception) when (attempt < 3 && !ct.IsCancellationRequested)
+                        catch (Exception ex) when (attempt < 3 && !ct.IsCancellationRequested)
                         {
+                            _logger.LogWarning(ex, "{Event} Tailscale service start after attempt {Attempt}. Waiting {DelayMs} ms",
+                                TraceKind.Retry, attempt, T(2).TotalMilliseconds);
                             await Task.Delay(T(2), ct);
                         }
                     }
@@ -261,12 +267,15 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings)
 
                     var ip = peer.IPv4 ?? throw new StepFailedException($"{name} has no Tailscale IPv4 address.");
                     await client.SetExitNodeAsync(ip, settings.Tailscale.AllowLanAccess, ct);
-                }), // Reapply the LAN preference even if this exit node is already active.
+                }, logTitle: "Use exit node"), // Reapply the LAN preference even if this exit node is already active.
             new DelegateStep("Wait for exit node", T(15),
                 verify: async ct =>
                 {
                     var status = await client.GetStatusAsync(ct);
-                    return StepCheck.From(status.ExitNode?.Online == true && ExitNodeResolver.IsActive(status, exitNode),
+                    var matches = ExitNodeResolver.IsActive(status, exitNode);
+                    _logger.LogDebug("{Event} backend={Backend}, configured node active={Matches}, online={ExitOnline}",
+                        TraceKind.ExitNodeChecked, status.Backend, matches, status.ExitNode?.Online);
+                    return StepCheck.From(status.ExitNode?.Online == true && matches,
                         $"Exit node {name} is offline.");
                 }),
         ]);
@@ -290,6 +299,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings)
                 verify: async ct =>
                 {
                     var route = await ports.Routes.ProbeAsync(ct);
+                    _logger.LogRoutes(route);
                     if (route.Egress == expected && route.Targets.Any(t => t.Kind != expected))
                         return StepCheck.Fail("At least one test address has no matching route.");
                     var ok = route.Egress == expected

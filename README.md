@@ -23,7 +23,7 @@ Gallery mode uses sample data and performs no VPN, startup or service operations
 
 1. Keep an Astrill installer available for adapter recovery. Configure **Ctrl+Alt+Shift+A** under **Astrill → Settings → User Interface → Hot Key** or enter the matching shortcut in Tunnel Switch. **Test hotkey** toggles the live VPN.
 2. Arrange a maintenance window. Close Astrill before installing or starting Tailscale. Starting the Tailscale service can remove Astrill's Wintun adapter. Sign in through the Tailscale app and make sure another device is [available as an exit node](https://tailscale.com/docs/features/exit-nodes). Tunnel Switch does not manage credentials.
-3. Install the self-contained `artifacts\TunnelSwitch-0.1.0-win-x64.msi` under Program Files. The local build is unsigned. The build script generates a SHA-256 file next to it. Use the MSI for elevated startup. Development builds can run manually and cannot register a sign-in task from the checkout.
+3. Install the self-contained `artifacts\TunnelSwitch-0.1.1-win-x64.msi` under Program Files. The local build is unsigned. The build script generates a SHA-256 file next to it. Use the MSI for elevated startup. Development builds can run manually and cannot register a sign-in task from the checkout.
 4. Open Tunnel Switch and choose an exit node or enter its unique device name. After a successful connection the app saves the stable device ID. Optional sign-in startup registers an elevated scheduled task and takes over the VPNs' startup entries. If the task cannot start, launch as administrator and check Settings.
 5. Use **Astrill**, **Tailscale**, or **Turn both off**. Direct disconnects the VPNs. Closing the window leaves the app in the tray. Right-click the tray icon for settings, exit-node selection, or Quit.
 
@@ -51,10 +51,36 @@ Global shortcuts are off by default. With the tray app running, use its executab
 
 `--mode astrill|tailscale|direct` submits a request to the tray app. Success means the request was accepted. For a synchronous switch, quit the tray app and run `& $app --mode astrill --console | Out-Host` in elevated PowerShell. Check `$LASTEXITCODE`. Code 0 means success, 1 means failure or rejection, 2 indicates invalid arguments, 3 requires elevation and 4 indicates an instance conflict or unavailable pipe.
 
-## Diagnostics and removal
+## Reviewing a switch
 
-- **Details → Export diagnostics** saves a JSON summary in `%ProgramData%\TunnelSwitch` without addresses, device names, logs or exception text. Settings, state and daily logs in the same folder can contain addresses and device names. Local users have read access. Review private files before sharing.
-- `./tools/probe.ps1` saves a detailed local capture including Windows routes, DNS and NRPT under the ignored `tools/captures` folder. The capture can contain sensitive network details.
+After reproducing an issue, use **Details → Export diagnostics** before quitting. The report is saved as `%ProgramData%\TunnelSwitch\diagnostics-*.json`. It includes current state and up to 1,500 structured events from this session. Check `timeline.dropped` for the number of older events omitted. The export excludes addresses, device names, command arguments, command output and exception messages. It retains timestamps, versions, session and switch IDs, settings flags, exception types and error codes. Review it before sharing.
+
+**Details → Open logs** opens `%ProgramData%\TunnelSwitch\logs`. The tray app and standalone console switches write two files automatically. Read-only probes and gallery previews leave these logs alone.
+
+| File | What it contains |
+| --- | --- |
+| `tunnelswitch-*.log` | Detailed local text with millisecond timestamps, component names, state checks, failure explanations and exception stacks. It can include addresses, device names, paths and other sensitive details. |
+| `timeline-*.jsonl` | One structured event per line using the same fields as the export. Use this to investigate earlier sessions or a crash. |
+
+Both files roll daily and again at 10 MiB. The newest 14 files of each type are kept. Manually exported reports remain until you delete them. The Details panel shows the latest 300 messages at Information level and above. Other local users can read the ProgramData folder.
+
+Follow a `switchId` from `SwitchRequested` through `SwitchFinished` or `SwitchBusy`. The `plan` field distinguishes the initial attempt, rollback and Direct fallback. A `StepFinished` event records the action, last phase, verification attempts, timeout flag and total elapsed milliseconds. A skipped action still gets verified. Look for the first failed step before a rollback, then inspect its verification events. A soft failure can leave the switch successful with `verified=false`.
+
+To find the slowest steps in the latest exported switch, run this in PowerShell.
+
+```powershell
+$file = Get-ChildItem "$env:ProgramData\TunnelSwitch" -Filter 'diagnostics-*.json' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$events = (Get-Content -LiteralPath $file.FullName -Raw | ConvertFrom-Json).timeline.events
+$last = $events | Where-Object event -eq 'SwitchFinished' | Select-Object -Last 1
+$events | Where-Object { $_.switchId -eq $last.switchId -and $_.event -eq 'StepFinished' } |
+    Sort-Object elapsedMs -Descending |
+    Format-Table plan, stepName, action, outcome, elapsedMs, attempts, timedOut
+```
+
+For more network detail, `./tools/probe.ps1` saves Windows routes, DNS and NRPT under the ignored `tools/captures` folder. The capture can contain sensitive network details.
+
+## Upgrades and removal
 - Before uninstalling, quit from the tray and run `& $app --uninstall-cleanup | Out-Host` as the original administrator. This removes the logon task and restores backed-up startup entries and the Tailscale service start type. The installer also requests cleanup during removal. Uninstall through Windows Settings. Settings and logs remain under ProgramData. Cleanup does not change which tunnel is connected or rebuild missing adapters.
 - Quit after a switch finishes before upgrading. The app does not fetch or automatically apply updates.
 

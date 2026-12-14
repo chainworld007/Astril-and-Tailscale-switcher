@@ -26,6 +26,8 @@ public sealed class StartupService(
     {
         await Task.Yield();
         var restore = options.Background && !options.FirstRun && settings.Current.Startup.LaunchAtLogin;
+        logger.LogInformation("{Event} restore={Restore}, initial setup={InitialSetup}, desired={Desired}, policy={RestoreMode}",
+            TraceKind.Startup, restore, store.Current.ModeSince == null, store.Current.Desired, settings.Current.Startup.RestoreMode);
         if (restore)
         {
             try

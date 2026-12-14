@@ -7,7 +7,7 @@ namespace TunnelSwitch.App.Hosting;
 public static class Diagnostics
 {
     // Only include enumerated state and counts. Free-form messages and logs can contain peer names and IPs.
-    public static string Serialize(AppSnapshot current)
+    public static string Serialize(AppSnapshot current, ActivityTimeline? timeline = null)
     {
         var system = current.System;
         return JsonSerializer.Serialize(new
@@ -15,6 +15,7 @@ public static class Diagnostics
             version = typeof(Diagnostics).Assembly.GetName().Version?.ToString(),
             windows = Environment.OSVersion.Version.ToString(),
             captured = system?.At,
+            timeline = timeline?.Snapshot(),
             current.Desired,
             effective = current.Effective?.Mode,
             state = current.State.GetType().Name,

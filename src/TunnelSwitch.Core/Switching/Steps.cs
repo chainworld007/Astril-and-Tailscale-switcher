@@ -30,6 +30,11 @@ public interface ISwitchStep
 {
     string Title { get; }
 
+    // A displayed title may include a device name. Keep the trace label constant.
+    string LogTitle => Title;
+
+    bool HasAction => true;
+
     TimeSpan Timeout { get; }
 
     StepSeverity Severity { get; }
@@ -50,9 +55,14 @@ public sealed class DelegateStep(
     Func<CancellationToken, Task<StepCheck>> verify,
     Func<CancellationToken, Task>? apply = null,
     Func<CancellationToken, Task<bool>>? isSatisfied = null,
-    StepSeverity severity = StepSeverity.Hard) : ISwitchStep
+    StepSeverity severity = StepSeverity.Hard,
+    string? logTitle = null) : ISwitchStep
 {
     public string Title => title;
+
+    public string LogTitle => logTitle ?? title;
+
+    public bool HasAction => apply != null;
 
     public TimeSpan Timeout => timeout;
 

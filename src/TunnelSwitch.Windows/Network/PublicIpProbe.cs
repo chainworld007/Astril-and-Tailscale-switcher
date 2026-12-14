@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Ports;
+using TunnelSwitch.Core.Switching;
 
 namespace TunnelSwitch.Windows.Network;
 
@@ -96,6 +97,7 @@ public static class PublicIpParsers
 public sealed class PublicIpProbe(TimeProvider time, ILogger<PublicIpProbe>? logger = null) : IPublicIpProbe
 {
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
+    private enum Provider { Cloudflare, Ipify }
 
     public async Task<PublicIpInfo?> ProbeAsync(CancellationToken ct)
     {
@@ -110,30 +112,40 @@ public sealed class PublicIpProbe(TimeProvider time, ILogger<PublicIpProbe>? log
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(5) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("TunnelSwitch/0.1");
 
+        var started = time.GetTimestamp();
+        void Record(Provider provider, bool success, Exception? error = null) =>
+            _logger.LogDebug(error, "{Event} {Provider} in {ElapsedMs:0.0} ms, success={Succeeded}",
+                TraceKind.PublicIpCheck, provider, time.GetElapsedTime(started).TotalMilliseconds, success);
+
         try
         {
             var trace = await client.GetStringAsync("https://www.cloudflare.com/cdn-cgi/trace", ct).ConfigureAwait(false);
             if (PublicIpParsers.TryParseCloudflareTrace(trace, out var ip, out var code))
             {
+                Record(Provider.Cloudflare, true);
                 return new PublicIpInfo(ip, code, PublicIpParsers.CountryName(code), time.GetUtcNow(), "Cloudflare");
             }
+            Record(Provider.Cloudflare, false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            _logger.LogInformation(ex, "Cloudflare trace failed; trying ipify");
+            Record(Provider.Cloudflare, false, ex);
         }
 
+        started = time.GetTimestamp();
         try
         {
             var json = await client.GetStringAsync("https://api.ipify.org?format=json", ct).ConfigureAwait(false);
             if (PublicIpParsers.TryParseIpify(json, out var ip))
             {
+                Record(Provider.Ipify, true);
                 return new PublicIpInfo(ip, null, null, time.GetUtcNow(), "ipify");
             }
+            Record(Provider.Ipify, false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            _logger.LogInformation(ex, "ipify failed");
+            Record(Provider.Ipify, false, ex);
         }
 
         return null;

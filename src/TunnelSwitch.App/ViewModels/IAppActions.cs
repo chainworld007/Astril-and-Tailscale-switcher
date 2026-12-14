@@ -23,6 +23,7 @@ public interface IAppActions
     Task RefreshPublicIpAsync();
 
     Task<string> ExportDiagnosticsAsync();
+    string? OpenLogs();
 
     /// <summary>Sends Astrill's hotkey once and reports whether the tunnel changed state.</summary>
     Task<string> TestHotkeyAsync(string hotkey);
@@ -53,6 +54,7 @@ public sealed class NoOpActions : IAppActions
     public Task RefreshPublicIpAsync() => Task.CompletedTask;
 
     public Task<string> ExportDiagnosticsAsync() => Task.FromResult("Gallery mode doesn't write reports.");
+    public string? OpenLogs() => "Gallery mode doesn't write logs.";
 
     public Task<string> TestHotkeyAsync(string hotkey) => Task.FromResult("Gallery mode doesn't send keys.");
 

@@ -57,6 +57,46 @@ internal static class UiThread
 public class RenderTests
 {
     [Fact]
+    public void Expanded_details_fits_three_enabled_log_and_network_commands()
+    {
+        UiThread.Run(_ =>
+        {
+            var vm = GalleryWindow.CreateViewModel(GalleryStates.All[0]);
+            vm.ToggleDetailsCommand.Execute(null);
+            var view = new TunnelSwitch.App.Views.HomeView { DataContext = vm };
+            view.Measure(new Size(420, double.PositiveInfinity));
+            view.Arrange(new Rect(0, 0, 420, view.DesiredSize.Height));
+            view.UpdateLayout();
+            var commands = Buttons(view).Where(b => b.Content is "Check public IP" or "Open logs" or "Export diagnostics").ToList();
+            Assert.Equal(3, commands.Count);
+            var right = 0.0;
+            foreach (var button in commands)
+            {
+                Assert.NotNull(button.Command);
+                Assert.True(button.IsEnabled);
+                Assert.True(button.ActualWidth > 0);
+                var left = button.TranslatePoint(new Point(), view).X;
+                Assert.True(left >= right);
+                right = left + button.ActualWidth;
+                Assert.True(right <= 420);
+                var width = button.ActualWidth;
+                button.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Assert.True(width >= button.DesiredSize.Width - 1, $"{button.Content} clipped");
+            }
+        });
+
+        static IEnumerable<System.Windows.Controls.Button> Buttons(DependencyObject parent)
+        {
+            for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is System.Windows.Controls.Button button) yield return button;
+                else foreach (var nested in Buttons(child)) yield return nested;
+            }
+        }
+    }
+
+    [Fact]
     public void Gallery_matches_the_approved_layouts()
     {
         UiThread.Run(theme =>

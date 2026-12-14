@@ -21,6 +21,8 @@ public sealed class LogBuffer : ILogEventSink
 
     public ReadOnlyObservableCollection<string> Lines { get; }
 
+    public ActivityTimeline Timeline { get; } = new();
+
     public void Emit(LogEvent logEvent)
     {
         var level = logEvent.Level switch
@@ -31,7 +33,7 @@ public sealed class LogBuffer : ILogEventSink
             _ => "INF",
         };
         var line = string.Create(CultureInfo.InvariantCulture,
-            $"{logEvent.Timestamp.ToLocalTime():HH:mm:ss} {level} {logEvent.RenderMessage(CultureInfo.InvariantCulture)}");
+            $"{logEvent.Timestamp.ToLocalTime():HH:mm:ss.fff} {level} {logEvent.RenderMessage(CultureInfo.InvariantCulture)}");
         if (logEvent.Exception is { } ex)
         {
             line += $" ({ex.GetType().Name}: {ex.Message})";

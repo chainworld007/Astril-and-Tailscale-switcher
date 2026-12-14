@@ -61,7 +61,8 @@ public sealed class SwitchCoordinator : IDisposable
     private readonly TimeProvider _time;
     private readonly SwitchTimings _timings;
     private readonly ILogger _logger;
-    private CancellationTokenSource? _active;
+    private sealed record ActiveSwitch(Guid Id, CancellationTokenSource Cancellation);
+    private volatile ActiveSwitch? _active;
     private volatile bool _cancelToDirect;
     private volatile Deadline? _currentDeadline;
 
@@ -112,14 +113,24 @@ public sealed class SwitchCoordinator : IDisposable
 
     public async Task<SwitchResult> SwitchAsync(VpnMode target, SwitchOrigin origin = SwitchOrigin.User, CancellationToken ct = default)
     {
+        var started = _time.GetTimestamp();
+        var id = Guid.NewGuid();
+        using var scope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["SwitchId"] = id, ["Target"] = target, ["Origin"] = origin,
+        });
+        _logger.LogInformation("{Event} {Target} via {Origin}, previous preference={Desired}",
+            TraceKind.SwitchRequested, target, origin, _store.Current.Desired);
         if (!await _gate.WaitAsync(0, ct).ConfigureAwait(false))
         {
+            _logger.LogWarning("{Event} rejected {Target} in {ElapsedMs:0.0} ms. Active switch={ActiveSwitchId}",
+                TraceKind.SwitchBusy, target, Elapsed(started), _active?.Id);
             return new SwitchResult(SwitchOutcome.Busy, target, _store.Current.Desired, false, "Another switch is in progress.");
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
-        _active = cts;
         _cancelToDirect = false;
+        _active = new ActiveSwitch(id, cts);
         SwitchResult result;
         try
         {
@@ -131,7 +142,7 @@ public sealed class SwitchCoordinator : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Switch to {Target} could not finish", target);
+            _logger.LogError(ex, "{Event} switch to {Target} could not finish", TraceKind.UnhandledError, target);
             _store.SetState(new FailedState(target, "Switch", ex.Message, null, false));
             result = new SwitchResult(SwitchOutcome.Failed, target, _store.Current.Desired, false, ex.Message);
         }
@@ -141,8 +152,11 @@ public sealed class SwitchCoordinator : IDisposable
             _gate.Release();
         }
 
-        _logger.LogInformation("Switch to {Target} ({Origin}) finished: {Outcome} on {Final}, verified={Verified}, reason={Reason}",
-            target, origin, result.Outcome, result.Final, result.Verified, result.Reason);
+        _logger.Log(result.Outcome is SwitchOutcome.Succeeded or SwitchOutcome.Cancelled ? LogLevel.Information : LogLevel.Warning,
+            "{Event} {Target} via {Origin} in {ElapsedMs:0.0} ms. Outcome={Outcome}, final={Final}, " +
+            "verified={Verified}, failed stage={FailedStage}, reason={Reason}",
+            TraceKind.SwitchFinished, target, origin, Elapsed(started), result.Outcome, result.Final, result.Verified,
+            result.FailedStage, result.Reason);
         Completed?.Invoke(this, result);
         return result;
     }
@@ -150,10 +164,13 @@ public sealed class SwitchCoordinator : IDisposable
     /// <summary>Stops the running switch after its current atomic step and returns to the previous mode.</summary>
     public void Cancel(bool toDirect = false)
     {
+        var active = _active;
+        if (active == null) return;
         _cancelToDirect = toDirect;
+        _logger.LogInformation("{Event} for {SwitchId}, return to Direct={ToDirect}", TraceKind.CancelRequested, active.Id, toDirect);
         try
         {
-            _active?.Cancel();
+            active.Cancellation.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -162,10 +179,15 @@ public sealed class SwitchCoordinator : IDisposable
 
     public async Task ShutdownAsync(TimeSpan wait)
     {
+        _logger.LogInformation("{Event} waiting up to {TimeoutMs} ms for switch {SwitchId}", TraceKind.Shutdown, wait.TotalMilliseconds, _active?.Id);
         await _shutdown.CancelAsync().ConfigureAwait(false);
         if (await _gate.WaitAsync(wait).ConfigureAwait(false))
         {
             _gate.Release();
+        }
+        else
+        {
+            _logger.LogWarning("Shutdown wait expired while switch {SwitchId} was still active", _active?.Id);
         }
     }
 
@@ -186,7 +208,15 @@ public sealed class SwitchCoordinator : IDisposable
         var settings = _settings.Current;
         var previous = _store.Current.Desired;
 
+        var started = _time.GetTimestamp();
         var rejection = await CheckPreconditionsAsync(target, settings, ct).ConfigureAwait(false);
+        _logger.LogDebug("{Event} in {ElapsedMs:0.0} ms. Accepted={Accepted}, failure policy={FailurePolicy}, " +
+            "IP checks={VerifyPublicIp}, adapter fixup={AdapterFixup}, close Astrill={CloseAstrill}, " +
+            "exit configured={ExitConfigured}, allow LAN={AllowLan}, manage tray={ManageTray}, poll={PollMs} ms",
+            TraceKind.Preflight, Elapsed(started), rejection == null, settings.Switching.OnFailure,
+            settings.Switching.VerifyPublicIp, settings.Astrill.AdapterFixup, settings.Astrill.CloseAppInTailscaleMode,
+            settings.Tailscale.ExitNode.IsConfigured, settings.Tailscale.AllowLanAccess, settings.Tailscale.ManageTrayApp,
+            _timings.PollInterval.TotalMilliseconds);
         if (rejection is not null)
         {
             _store.SetState(new FailedState(target, "Setup", rejection.Reason!, null, false));
@@ -194,7 +224,9 @@ public sealed class SwitchCoordinator : IDisposable
         }
 
         // The stored preference can be stale after a reboot or a manual VPN change.
+        started = _time.GetTimestamp();
         var before = await _probe.CaptureAsync(ct).ConfigureAwait(false);
+        _logger.LogSnapshot(TraceKind.BeforeSwitch, before, Elapsed(started));
         if (!before.IsComplete && target != VpnMode.Direct)
         {
             var problem = ModeClassifier.Classify(before).Reason;
@@ -215,7 +247,7 @@ public sealed class SwitchCoordinator : IDisposable
         }
 
         _logger.LogInformation("Switching {Previous} -> {Target} ({Origin})", previous, target, origin);
-        var run = await RunPlanAsync(target, previous, settings, isRollback: false, ct).ConfigureAwait(false);
+        var run = await RunPlanAsync(target, previous, settings, PlanPurpose.Forward, ct).ConfigureAwait(false);
         if (run.Succeeded)
         {
             if (target == VpnMode.Tailscale && settings.Tailscale.ExitNode.Id.Length == 0 &&
@@ -232,7 +264,9 @@ public sealed class SwitchCoordinator : IDisposable
         if (run.Cancelled)
         {
             var back = _cancelToDirect ? VpnMode.Direct : previous;
-            var rollback = await RunPlanAsync(back, target, restore, isRollback: true, CancellationToken.None).ConfigureAwait(false);
+            _logger.LogInformation("{Event} cancellation at {FailedStage}. Returning to {Destination}",
+                TraceKind.Recovery, run.FailedStage, back);
+            var rollback = await RunPlanAsync(back, target, restore, PlanPurpose.Rollback, CancellationToken.None).ConfigureAwait(false);
             if (rollback.Succeeded)
             {
                 Commit(target, back, rollback.Verified, "Cancelled");
@@ -246,6 +280,8 @@ public sealed class SwitchCoordinator : IDisposable
         var reason = run.Reason ?? "The switch failed.";
         if (run.FailedStageIndex == 0 || (previous == target && target != VpnMode.Tailscale))
         {
+            _logger.LogWarning("{Event} no rollback. Initial stage={InitialStage}, same mode={SameMode}",
+                TraceKind.Recovery, run.FailedStageIndex == 0, previous == target);
             Fail(new FailedState(target, run.FailedStage!, reason, null, false), previous, target);
             return new SwitchResult(SwitchOutcome.Failed, target, previous, false, reason, run.FailedStage);
         }
@@ -253,7 +289,9 @@ public sealed class SwitchCoordinator : IDisposable
         if (settings.Switching.OnFailure == FailurePolicy.ReturnToPrevious &&
             (previous != target || restore.Tailscale.ExitNode.Id != settings.Tailscale.ExitNode.Id))
         {
-            var rollback = await RunPlanAsync(previous, target, restore, isRollback: true, CancellationToken.None).ConfigureAwait(false);
+            _logger.LogWarning("{Event} hard failure at {FailedStage}. Returning to {Destination}",
+                TraceKind.Recovery, run.FailedStage, previous);
+            var rollback = await RunPlanAsync(previous, target, restore, PlanPurpose.Rollback, CancellationToken.None).ConfigureAwait(false);
             if (rollback.Succeeded)
             {
                 Commit(target, previous, rollback.Verified, $"Returned: {reason}");
@@ -295,7 +333,8 @@ public sealed class SwitchCoordinator : IDisposable
     private async Task<SwitchResult> LeaveOnDirectAsync(
         VpnMode target, VpnMode previous, string reason, string? failedStage, AppSettings settings, bool returnAttempted)
     {
-        var direct = await RunPlanAsync(VpnMode.Direct, target, settings, isRollback: true, CancellationToken.None).ConfigureAwait(false);
+        _logger.LogWarning("{Event} falling back to Direct. Return attempted={ReturnAttempted}", TraceKind.Recovery, returnAttempted);
+        var direct = await RunPlanAsync(VpnMode.Direct, target, settings, PlanPurpose.DirectFallback, CancellationToken.None).ConfigureAwait(false);
         if (direct.Succeeded)
         {
             Commit(target, VpnMode.Direct, direct.Verified, $"Left on Direct: {reason}");
@@ -334,7 +373,23 @@ public sealed class SwitchCoordinator : IDisposable
         _store.SetState(state);
     }
 
-    private async Task<PlanRun> RunPlanAsync(VpnMode target, VpnMode from, AppSettings settings, bool isRollback, CancellationToken ct)
+    private double Elapsed(long start) => Math.Round(_time.GetElapsedTime(start).TotalMilliseconds, 2);
+
+    private async Task<PlanRun> RunPlanAsync(VpnMode target, VpnMode from, AppSettings settings, PlanPurpose purpose, CancellationToken ct)
+    {
+        using var scope = _logger.BeginScope(new Dictionary<string, object> { ["Plan"] = purpose, ["Destination"] = target });
+        var start = _time.GetTimestamp();
+        _logger.LogInformation("{Event} {Plan} from {From} to {Destination}", TraceKind.PlanStarted, purpose, from, target);
+        var result = await ExecutePlanAsync(target, from, settings, purpose != PlanPurpose.Forward, ct).ConfigureAwait(false);
+        _logger.Log(result.Succeeded || result.Cancelled ? LogLevel.Information : LogLevel.Warning,
+            "{Event} {Plan} to {Destination} in {ElapsedMs:0.0} ms. Succeeded={Succeeded}, cancelled={Cancelled}, " +
+            "verified={Verified}, failed stage={FailedStage}, reason={Reason}",
+            TraceKind.PlanFinished, purpose, target, Elapsed(start), result.Succeeded, result.Cancelled, result.Verified,
+            result.FailedStage, result.Reason);
+        return result;
+    }
+
+    private async Task<PlanRun> ExecutePlanAsync(VpnMode target, VpnMode from, AppSettings settings, bool isRollback, CancellationToken ct)
     {
         _publicIp.Set(null);
         var plan = _plans.Build(target, settings, ip => _publicIp.Set(ip));
@@ -349,34 +404,46 @@ public sealed class SwitchCoordinator : IDisposable
         for (var i = 0; i < plan.Stages.Count; i++)
         {
             var stage = plan.Stages[i];
+            using var stageScope = _logger.BeginScope(new Dictionary<string, object> { ["StageIndex"] = i + 1, ["StageName"] = stage.Title });
+            var stageClock = _time.GetTimestamp();
+            _logger.LogInformation("{Event} {StageName} ({StageIndex}/{StageCount}), {StepCount} steps",
+                TraceKind.StageStarted, stage.Title, i + 1, plan.Stages.Count, stage.Steps.Count);
             var stageStart = _time.GetUtcNow();
             progress[i] = progress[i] with { Status = StageStatus.Running, StartedAt = stageStart };
             Publish();
             if (i == 0) _store.SetPublicIp(null);
 
-            foreach (var step in stage.Steps)
+            void EndStage(StageStatus status, string? detail = null)
             {
+                var duration = Elapsed(stageClock);
+                progress[i] = progress[i] with { Status = status, Duration = TimeSpan.FromMilliseconds(duration), Detail = detail };
+                _logger.Log(status == StageStatus.Failed ? LogLevel.Warning : LogLevel.Information,
+                    "{Event} {StageName} {StageStatus} in {ElapsedMs:0.0} ms",
+                    TraceKind.StageFinished, stage.Title, status, duration);
+                Publish();
+            }
+
+            for (var j = 0; j < stage.Steps.Count; j++)
+            {
+                var step = stage.Steps[j];
                 if (ct.IsCancellationRequested)
                 {
-                    progress[i] = progress[i] with { Status = StageStatus.Cancelled, Duration = _time.GetUtcNow() - stageStart };
-                    Publish();
+                    EndStage(StageStatus.Cancelled);
                     return PlanRun.Cancel(i, stage.Title);
                 }
 
                 progress[i] = progress[i] with { Detail = step.Title };
                 Publish();
 
-                var run = await RunStepAsync(step, ct).ConfigureAwait(false);
+                var run = await RunStepAsync(step, j + 1, ct).ConfigureAwait(false);
                 if (run.Outcome == StepOutcome.Cancelled || ct.IsCancellationRequested)
                 {
-                    progress[i] = progress[i] with { Status = StageStatus.Cancelled, Duration = _time.GetUtcNow() - stageStart };
-                    Publish();
+                    EndStage(StageStatus.Cancelled);
                     return PlanRun.Cancel(i, stage.Title);
                 }
 
                 if (run.Outcome == StepOutcome.Failed)
                 {
-                    _logger.LogWarning("Step '{Step}' ({Severity}) failed: {Reason}", step.Title, step.Severity, run.Reason);
                     if (step.Severity == StepSeverity.Soft)
                     {
                         verified = false;
@@ -388,27 +455,17 @@ public sealed class SwitchCoordinator : IDisposable
                         continue;
                     }
 
-                    progress[i] = progress[i] with
-                    {
-                        Status = StageStatus.Failed,
-                        Duration = _time.GetUtcNow() - stageStart,
-                        Detail = run.Reason,
-                    };
-                    Publish();
+                    EndStage(StageStatus.Failed, run.Reason);
                     return PlanRun.Fail(i, stage.Title, run.Reason);
                 }
             }
 
-            progress[i] = progress[i] with
-            {
-                Status = StageStatus.Done,
-                Duration = _time.GetUtcNow() - stageStart,
-                Detail = null,
-            };
-            Publish();
+            EndStage(StageStatus.Done);
         }
 
+        var probeStart = _time.GetTimestamp();
         var after = await _probe.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
+        _logger.LogSnapshot(TraceKind.AfterPlan, after, Elapsed(probeStart));
         _store.SetSystem(after);
         var observed = ModeClassifier.Classify(after);
         if (observed.Mode != ModeText.ToEffective(target)
@@ -421,76 +478,71 @@ public sealed class SwitchCoordinator : IDisposable
         return ct.IsCancellationRequested ? PlanRun.Cancel(plan.Stages.Count - 1, "Verify") : PlanRun.Success(verified);
     }
 
-    private async Task<StepRun> RunStepAsync(ISwitchStep step, CancellationToken userCt)
+    private async Task<StepRun> RunStepAsync(ISwitchStep step, int index, CancellationToken userCt)
     {
+        using var scope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["StepIndex"] = index, ["StepName"] = step.LogTitle, ["Severity"] = step.Severity,
+        });
+        var started = _time.GetTimestamp();
+        _logger.LogDebug("{Event} {StepName}, severity={Severity}, timeout={TimeoutMs} ms",
+            TraceKind.StepStarted, step.LogTitle, step.Severity, step.Timeout.TotalMilliseconds);
         using var deadline = new Deadline(_time, step.Timeout);
         _currentDeadline = deadline;
+        var attempts = 0;
+        var phase = StepPhase.Check;
+        var action = StepAction.None;
+        string? lastDetail = null;
+
+        StepRun Finish(StepRun result, bool timedOut = false)
+        {
+            _logger.Log(result.Outcome == StepOutcome.Failed ? LogLevel.Warning : LogLevel.Information,
+                "{Event} {StepName} ({Severity}) {Outcome} in {ElapsedMs:0.0} ms. Action={Action}, phase={Phase}, " +
+                "checks={Attempts}, timed out={TimedOut}, reason={Reason}",
+                TraceKind.StepFinished, step.LogTitle, step.Severity, result.Outcome, Elapsed(started), action, phase, attempts, timedOut, result.Reason);
+            return result;
+        }
+
         try
         {
-            bool satisfied;
-            try
+            var checkStart = _time.GetTimestamp();
+            var satisfied = await WithDeadline(step.IsSatisfiedAsync, deadline).ConfigureAwait(false);
+            action = satisfied ? StepAction.Skipped : step.HasAction ? StepAction.Apply : StepAction.VerifyOnly;
+            _logger.LogDebug("{Event} {StepName} in {ElapsedMs:0.0} ms. Already satisfied={Satisfied}, action={Action}",
+                TraceKind.CheckFinished, step.LogTitle, Elapsed(checkStart), satisfied, action);
+
+            if (action == StepAction.Apply)
             {
-                satisfied = await WithDeadline(step.IsSatisfiedAsync, deadline).ConfigureAwait(false);
-            }
-            catch (StepFailedException ex)
-            {
-                return StepRun.Failed(ex.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not check '{Step}'", step.Title);
-                return StepRun.Failed(ex.Message);
+                phase = StepPhase.Apply;
+                _logger.LogDebug("{Event} {StepName}", TraceKind.ApplyStarted, step.LogTitle);
+                var applyStart = _time.GetTimestamp();
+                await WithDeadline(async t => { await step.ApplyAsync(t).ConfigureAwait(false); return true; }, deadline)
+                    .ConfigureAwait(false);
+                _logger.LogDebug("{Event} {StepName} in {ElapsedMs:0.0} ms", TraceKind.ApplyFinished, step.LogTitle, Elapsed(applyStart));
             }
 
-            if (!satisfied)
-            {
-                try
-                {
-                    await WithDeadline(async t => { await step.ApplyAsync(t).ConfigureAwait(false); return true; }, deadline)
-                        .ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    return StepRun.Failed($"{step.Title} timed out.");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Step '{Step}' threw while applying", step.Title);
-                    return StepRun.Failed(ex.Message);
-                }
-            }
-
-            string? lastDetail = null;
+            phase = StepPhase.Verify;
             while (true)
             {
+                var verifyStart = _time.GetTimestamp();
+                attempts++;
                 StepCheck check;
                 try
                 {
                     check = await WithDeadline(step.VerifyAsync, deadline).ConfigureAwait(false);
                 }
-                catch (StepFailedException ex)
+                catch (Exception ex) when (ex is not (StepFailedException or TimeoutException))
                 {
-                    return StepRun.Failed(ex.Message);
-                }
-                catch (TimeoutException)
-                {
-                    return StepRun.Failed(lastDetail ?? $"{step.Title} timed out.");
-                }
-                catch (Exception ex)
-                {
+                    _logger.LogDebug(ex, "{Event} transient verification error for {StepName} on attempt {Attempt}",
+                        TraceKind.StepError, step.LogTitle, attempts);
                     check = StepCheck.Fail(ex.Message);
                 }
 
-                if (check.Ok)
-                {
-                    return StepRun.Ok;
-                }
-
+                _logger.LogDebug("{Event} {StepName} attempt {Attempt} in {ElapsedMs:0.0} ms. Passed={Passed}, detail={Detail}",
+                    TraceKind.Verification, step.LogTitle, attempts, Elapsed(verifyStart), check.Ok, check.Detail);
+                if (check.Ok) return Finish(StepRun.Ok);
                 lastDetail = check.Detail;
-                if (deadline.Expired)
-                {
-                    return StepRun.Failed(lastDetail ?? $"{step.Title} timed out.");
-                }
+                if (deadline.Expired) return Finish(StepRun.Failed(lastDetail ?? $"{step.Title} timed out."), timedOut: true);
 
                 try
                 {
@@ -498,15 +550,28 @@ public sealed class SwitchCoordinator : IDisposable
                 }
                 catch (OperationCanceledException)
                 {
-                    return StepRun.Cancelled;
+                    return Finish(StepRun.Cancelled);
                 }
             }
+        }
+        catch (TimeoutException ex)
+        {
+            _logger.LogDebug(ex, "{Event} timeout during {Phase} of {StepName}, attempt {Attempt}", TraceKind.StepError, phase, step.LogTitle, attempts);
+            return Finish(StepRun.Failed(lastDetail ?? $"{step.Title} timed out."), timedOut: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{Event} failure during {Phase} of {StepName}, attempt {Attempt}", TraceKind.StepError, phase, step.LogTitle, attempts);
+            return Finish(StepRun.Failed(ex.Message));
         }
         finally
         {
             _currentDeadline = null;
         }
     }
+
+    private enum StepPhase { Check, Apply, Verify }
+    private enum StepAction { None, Skipped, Apply, VerifyOnly }
 
     private static async Task<T> WithDeadline<T>(Func<CancellationToken, Task<T>> action, Deadline deadline)
     {
@@ -520,9 +585,18 @@ public sealed class SwitchCoordinator : IDisposable
         }
     }
 
-    private void OnSuspending(object? sender, EventArgs e) => _currentDeadline?.Pause();
+    private void OnSuspending(object? sender, EventArgs e)
+    {
+        _currentDeadline?.Pause();
+        _logger.LogInformation("{Event} pausing deadline for {SwitchId}", TraceKind.Suspended, _active?.Id);
+    }
 
-    private void OnResumed(object? sender, EventArgs e) => _currentDeadline?.Resume(_timings.ResumeGrace);
+    private void OnResumed(object? sender, EventArgs e)
+    {
+        _currentDeadline?.Resume(_timings.ResumeGrace);
+        _logger.LogInformation("{Event} resuming switch {SwitchId}, grace={GraceMs} ms",
+            TraceKind.Resumed, _active?.Id, _timings.ResumeGrace.TotalMilliseconds);
+    }
 
     private enum StepOutcome
     {

@@ -20,6 +20,7 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="System.IO" />
+    <Compile Include="..\TunnelSwitch.Core.Tests\Fakes\FakeSystem.cs" Link="Fakes\FakeSystem.cs" />
     <None Update="Baselines\*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

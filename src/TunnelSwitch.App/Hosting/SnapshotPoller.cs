@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TunnelSwitch.Core.Model;
@@ -91,6 +92,7 @@ public sealed class SnapshotPoller(
     private async Task PollOnceAsync(CancellationToken ct)
     {
         var version = Volatile.Read(ref _networkVersion);
+        var start = Stopwatch.GetTimestamp();
         SystemSnapshot snapshot;
         try
         {
@@ -98,7 +100,8 @@ public sealed class SnapshotPoller(
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogWarning(ex, "Snapshot failed");
+            logger.LogWarning(ex, "{Event} snapshot failed after {ElapsedMs:0.0} ms",
+                TraceKind.ProbeFailed, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             return;
         }
 
@@ -111,6 +114,8 @@ public sealed class SnapshotPoller(
             snapshot = snapshot with { PublicIp = null };
         }
 
+        if (previous == null || HasChanged(previous, snapshot))
+            logger.LogSnapshot(TraceKind.ProbeChanged, snapshot, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
         store.SetSystem(snapshot);
         RememberExitNodes(snapshot);
         await EvaluateDriftAsync(snapshot, ct).ConfigureAwait(false);
@@ -124,6 +129,20 @@ public sealed class SnapshotPoller(
         }
     }
 
+    // Ignore sample times and new list instances when all observed VPN state stayed the same.
+    private static bool HasChanged(SystemSnapshot before, SystemSnapshot after)
+    {
+        var a = before.Tailscale;
+        var b = after.Tailscale;
+        return before.Astrill != after.Astrill ||
+            a.Installed != b.Installed || a.Service != b.Service || a.StartType != b.StartType ||
+            a.StartupShortcutPresent != b.StartupShortcutPresent || a.TrayAppRunning != b.TrayAppRunning ||
+            a.Backend != b.Backend || a.ExitNode?.Id != b.ExitNode?.Id || a.ExitNode?.Online != b.ExitNode?.Online ||
+            a.Status?.Health.Count != b.Status?.Health.Count || a.Status?.ExitNodeOptions.Count() != b.Status?.ExitNodeOptions.Count() ||
+            before.Route.Egress != after.Route.Egress || before.Route.HasPhysicalDefaultRoute != after.Route.HasPhysicalDefaultRoute ||
+            !before.Route.Targets.SequenceEqual(after.Route.Targets) || !before.ProbeErrors.SequenceEqual(after.ProbeErrors);
+    }
+
     private async Task EvaluateDriftAsync(SystemSnapshot snapshot, CancellationToken ct)
     {
         var current = store.Current;
@@ -135,6 +154,9 @@ public sealed class SnapshotPoller(
         }
 
         var drift = watchdog.Evaluate(current.Desired, snapshot, current.Effective ?? Core.Classification.ModeClassifier.Classify(snapshot));
+        if (current.Drift?.Kind != drift?.Kind)
+            logger.LogInformation("{Event} previous={PreviousDrift}, current={Drift}, desired={Desired}",
+                TraceKind.DriftChanged, current.Drift?.Kind, drift?.Kind, current.Desired);
         store.SetDrift(drift);
 
         if (drift is { Kind: DriftKind.TailscaleAutostartReturned or DriftKind.AstrillDropped or DriftKind.Mixed }
@@ -182,7 +204,8 @@ public sealed class SnapshotPoller(
 
     private void OnNetworkChanged(object? sender, EventArgs e)
     {
-        Interlocked.Increment(ref _networkVersion);
+        var version = Interlocked.Increment(ref _networkVersion);
+        logger.LogDebug("{Event} revision={Revision}, busy={Busy}", TraceKind.NetworkChanged, version, coordinator.IsBusy);
         watchdog.NotifyDisturbance();
         if (!coordinator.IsBusy)
         {

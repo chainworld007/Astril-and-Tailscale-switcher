@@ -234,9 +234,17 @@
             <DockPanel>
                 <TextBlock DockPanel.Dock="Bottom" Text="{Binding ExportMessage}" Style="{StaticResource SettingsHint}" TextWrapping="Wrap" />
                 <Grid DockPanel.Dock="Bottom" Margin="-8,4,-8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <Button HorizontalAlignment="Left" Style="{StaticResource TextButton.Secondary}"
                             Content="Check public IP" Command="{Binding RefreshIpCommand}" />
-                    <Button HorizontalAlignment="Right" Style="{StaticResource TextButton.Secondary}"
+                    <Button Grid.Column="1" HorizontalAlignment="Center" Style="{StaticResource TextButton.Secondary}"
+                            Content="Open logs" Command="{Binding OpenLogsCommand}"
+                            ToolTip="Open the folder with detailed local logs and JSON timelines" />
+                    <Button Grid.Column="2" HorizontalAlignment="Right" Style="{StaticResource TextButton.Secondary}"
                             Content="Export diagnostics" Command="{Binding ExportDiagnosticsCommand}" />
                 </Grid>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">

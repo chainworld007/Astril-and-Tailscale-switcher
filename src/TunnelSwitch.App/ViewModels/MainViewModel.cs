@@ -130,6 +130,9 @@ public partial class MainViewModel : ObservableObject
     [RelayCommand]
     private async Task ExportDiagnostics() => ExportMessage = await _actions.ExportDiagnosticsAsync();
 
+    [RelayCommand]
+    private void OpenLogs() => ExportMessage = _actions.OpenLogs() ?? string.Empty;
+
     private void Run(UiAction action, VpnMode? mode)
     {
         switch (action)

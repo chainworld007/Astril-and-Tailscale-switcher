@@ -33,28 +33,47 @@ public static class AppHost
             ContentRootPath = AppContext.BaseDirectory,
         });
 
-        builder.Services.AddSerilog((_, logging) =>
-        {
-            logging.MinimumLevel.Debug()
-                .MinimumLevel.Override("Microsoft", LogEventLevel.Warning);
-            if (options.LogToFile)
-            {
-                logging.WriteTo.File(
-                    Path.Combine(KnownPaths.LogDirectory, "tunnelswitch-.log"),
-                    rollingInterval: RollingInterval.Day,
-                    retainedFileCountLimit: 14,
-                    outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff} [{Level:u3}] {SourceContext}: {Message:lj}{NewLine}{Exception}");
-            }
-
-            if (options.LogBuffer is { } buffer)
-            {
-                logging.WriteTo.Sink(buffer, LogEventLevel.Information);
-            }
-        });
+        builder.Services.AddSerilog((_, logging) => ConfigureLogging(logging,
+            options.LogToFile ? KnownPaths.LogDirectory : null, options.LogBuffer));
 
         AddCore(builder.Services, options.ReadOnlyFiles ? null : KnownPaths.SettingsFile, options.ReadOnlyFiles ? null : KnownPaths.StateFile,
             readOnlySource: options.ReadOnlyFiles);
         return builder;
+    }
+
+    internal static void LogSession(Microsoft.Extensions.Logging.ILogger logger, bool console, bool firstRun = false, bool background = false)
+    {
+        logger.LogInformation("{Event} Tunnel Switch {AppVersion} on Windows {WindowsVersion}, .NET {RuntimeVersion}, " +
+            "console={Console}, first run={FirstRun}, background={Background}",
+            TraceKind.SessionStarted, typeof(AppHost).Assembly.GetName().Version?.ToString(), Environment.OSVersion.Version.ToString(),
+            Environment.Version.ToString(), console, firstRun, background);
+    }
+
+    internal static void ConfigureLogging(LoggerConfiguration logging, string? directory, LogBuffer? buffer)
+    {
+        const long limit = 10 * 1024 * 1024;
+        logging.MinimumLevel.Debug()
+            .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
+            .Enrich.FromLogContext()
+            .Enrich.WithProperty("SessionId", Guid.NewGuid())
+            .Enrich.WithProperty("ProcessId", Environment.ProcessId);
+        if (directory != null)
+        {
+            logging.WriteTo.File(
+                Path.Combine(directory, "tunnelswitch-.log"),
+                rollingInterval: RollingInterval.Day, retainedFileCountLimit: 14,
+                fileSizeLimitBytes: limit, rollOnFileSizeLimit: true,
+                outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{SessionId}/{ProcessId}] " +
+                    "{SwitchId} {Plan} {StageIndex} {StepIndex} {SourceContext} {Message:l}{NewLine}{Exception}");
+            logging.WriteTo.File(new ActivityTimeline(), Path.Combine(directory, "timeline-.jsonl"),
+                rollingInterval: RollingInterval.Day, retainedFileCountLimit: 14,
+                fileSizeLimitBytes: limit, rollOnFileSizeLimit: true);
+        }
+        if (buffer != null)
+        {
+            logging.WriteTo.Sink(buffer, LogEventLevel.Information)
+                .WriteTo.Sink(buffer.Timeline);
+        }
     }
 
     /// <param name="readOnlySource">Load settings and state from disk but never write them (probe mode).</param>

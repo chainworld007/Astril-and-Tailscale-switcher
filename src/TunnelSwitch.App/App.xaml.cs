@@ -50,7 +50,7 @@ public partial class App : Application
 
         _host = builder.Build();
         _logger = _host.Services.GetRequiredService<ILogger<App>>();
-        _logger.LogInformation("Tunnel Switch starting (first run: {FirstRun}, background: {Background})", _options.FirstRun, _options.Background);
+        AppHost.LogSession(_logger, console: false, _options.FirstRun, _options.Background);
 
         _host.Services.GetRequiredService<ShellController>().Start(showWindow: !_options.Background, firstRun: _options.FirstRun);
         await _host.StartAsync();
@@ -91,7 +91,7 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        _logger?.LogError(e.Exception, "Unhandled UI exception");
+        _logger?.LogError(e.Exception, "{Event} unhandled UI exception", TraceKind.UnhandledError);
         if (_options.Gallery)
         {
             Console.Error.WriteLine(e.Exception);

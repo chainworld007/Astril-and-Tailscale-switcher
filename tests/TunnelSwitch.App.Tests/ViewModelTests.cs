@@ -20,6 +20,7 @@ public class ViewModelTests
         public Task RepairAsync() { Calls.Add("repair"); return Task.CompletedTask; }
         public Task RefreshPublicIpAsync() { Calls.Add("refresh-ip"); return Task.CompletedTask; }
         public Task<string> ExportDiagnosticsAsync() => Task.FromResult("Report saved.");
+        public string? OpenLogs() => null;
         public Task<string> TestHotkeyAsync(string hotkey) { Calls.Add($"test-hotkey:{hotkey}"); return Task.FromResult("ok"); }
         public Task<string?> ApplyLaunchAtLoginAsync(bool enabled) { Calls.Add($"launch-at-login:{enabled}"); return Task.FromResult(StartupError); }
         public void Navigate(AppPage page) => Calls.Add($"navigate:{page}");
