@@ -1,0 +1,92 @@
+<UserControl x:Class="TunnelSwitch.App.Views.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vm="clr-namespace:TunnelSwitch.App.ViewModels"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance vm:SettingsViewModel}">
+    <UserControl.Resources>
+        <Style x:Key="Section" TargetType="TextBlock" BasedOn="{StaticResource Text.SectionLabel}">
+            <Setter Property="Margin" Value="0,20,0,8" />
+        </Style>
+        <Style x:Key="Row" TargetType="FrameworkElement">
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+        <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+            <Setter Property="Margin" Value="0,0,0,10" />
+            <Setter Property="Foreground" Value="{DynamicResource Brush.TextPrimary}" />
+        </Style>
+        <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+            <Setter Property="DisplayMemberPath" Value="Label" />
+            <Setter Property="SelectedValuePath" Value="Value" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+    </UserControl.Resources>
+
+    <DockPanel Margin="24,0,24,16">
+        <Grid DockPanel.Dock="Top" Height="40">
+            <TextBlock Text="Settings" Style="{StaticResource Text.Headline}" VerticalAlignment="Center" />
+        </Grid>
+
+        <Grid DockPanel.Dock="Bottom" Margin="0,12,0,0">
+            <TextBlock Text="{Binding SaveError}" Style="{StaticResource SettingsHint}" Foreground="{DynamicResource Brush.Error}"
+                       VerticalAlignment="Center" Margin="0,0,180,0" />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Style="{StaticResource TextButton.Secondary}" Content="Cancel" Command="{Binding CancelEditCommand}" />
+                <Button Style="{StaticResource PrimaryButton}" Content="Save" Command="{Binding SaveAndCloseCommand}" Margin="8,0,0,0" />
+            </StackPanel>
+        </Grid>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Height="432" Padding="0,0,8,0">
+            <StackPanel>
+                <TextBlock Text="STARTUP" Style="{StaticResource Section}" Margin="0,4,0,8" />
+                <CheckBox Content="Start Tunnel Switch when I sign in" IsChecked="{Binding LaunchAtLogin}" />
+                <TextBlock Text="At sign-in, restore" Style="{StaticResource SettingsLabel}" Margin="0,2,0,6" />
+                <ComboBox ItemsSource="{Binding RestoreModes}" SelectedValue="{Binding RestoreMode}" Style="{StaticResource {x:Type ComboBox}}" />
+
+                <TextBlock Text="ASTRILL" Style="{StaticResource Section}" />
+                <TextBlock Text="Match Astrill → Settings → User Interface → Hot Key. Testing connects or disconnects Astrill."
+                           Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox Text="{Binding Hotkey, UpdateSourceTrigger=PropertyChanged}" FontFamily="{StaticResource Font.Mono}"
+                             AutomationProperties.Name="Astrill hotkey" />
+                    <Button Grid.Column="1" Style="{StaticResource TextButton}" Content="Test" Command="{Binding TestHotkeyCommand}" Margin="8,0,0,0" />
+                </Grid>
+                <TextBlock Text="{Binding HotkeyError}" Style="{StaticResource SettingsHint}" Foreground="{DynamicResource Brush.Error}" />
+                <TextBlock Text="{Binding HotkeyTestResult}" Style="{StaticResource SettingsHint}" />
+                <CheckBox Content="Close Astrill in Tailscale mode" IsChecked="{Binding CloseAstrillInTailscaleMode}" Margin="0,10,0,10" />
+                <TextBlock Text="When the Astrill adapter is rebuilt" Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <ComboBox ItemsSource="{Binding AdapterFixups}" SelectedValue="{Binding AdapterFixup}" />
+
+                <TextBlock Text="TAILSCALE" Style="{StaticResource Section}" />
+                <TextBlock Text="Exit node" Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <ComboBox ItemsSource="{Binding ExitNodes}" IsEditable="True" IsTextSearchEnabled="False" Text="{Binding ExitNodeText, UpdateSourceTrigger=PropertyChanged}" DisplayMemberPath="Label" SelectedValuePath=""
+                          AutomationProperties.Name="Exit node" />
+                <TextBlock Text="{Binding ExitNodeHint}" Style="{StaticResource SettingsHint}" Margin="0,4,0,10" />
+                <CheckBox Content="Allow access to my local network while using the exit node" IsChecked="{Binding AllowLanAccess}" />
+                <CheckBox Content="Start and stop the Tailscale tray app" IsChecked="{Binding ManageTrayApp}" />
+
+                <TextBlock Text="SWITCHING" Style="{StaticResource Section}" />
+                <TextBlock Text="If a switch fails" Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <ComboBox ItemsSource="{Binding FailurePolicies}" SelectedValue="{Binding OnFailure}" />
+                <CheckBox Content="Check the public IP after each switch" IsChecked="{Binding VerifyPublicIp}" Margin="0,10,0,10" />
+                <CheckBox Content="Watch for drift (VPN dropped, Tailscale started on its own)" IsChecked="{Binding WatchdogEnabled}" />
+                <CheckBox Content="Repair drift automatically" IsChecked="{Binding AutoRepair}" IsEnabled="{Binding WatchdogEnabled}" />
+                <CheckBox IsChecked="{Binding GlobalShortcuts}">
+                    <TextBlock TextWrapping="Wrap" Text="Use Ctrl+Alt+1 for Astrill, Ctrl+Alt+2 for Tailscale and Ctrl+Alt+0 for Direct in any app" />
+                </CheckBox>
+
+                <TextBlock Text="APPEARANCE" Style="{StaticResource Section}" />
+                <TextBlock Text="Theme" Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <ComboBox ItemsSource="{Binding Themes}" SelectedValue="{Binding Theme}" />
+                <TextBlock Text="Notifications" Style="{StaticResource SettingsLabel}" Margin="0,12,0,6" />
+                <ComboBox ItemsSource="{Binding NotificationLevels}" SelectedValue="{Binding Notifications}" Margin="0,0,0,8" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

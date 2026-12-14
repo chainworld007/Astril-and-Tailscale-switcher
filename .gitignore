@@ -4,3 +4,19 @@
 # Installed agent skills: third-party content recorded in skills-lock.json.
 # Restore with "npx skills install". Skills written for this project go in .cursor/skills/.
 .agents/skills/
+
+# Build output
+bin/
+obj/
+artifacts/
+publish/
+releases/
+TestResults/
+*.user
+.vs/
+
+# Snapshot test leftovers
+*.received.*
+
+# Phase 0 probe captures stay local: they contain this machine's addresses
+tools/captures/

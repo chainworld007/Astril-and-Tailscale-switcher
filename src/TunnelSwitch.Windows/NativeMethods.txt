@@ -1,0 +1,45 @@
+// Routes
+GetIpForwardTable2
+FreeMibTable
+GetBestInterface
+
+// Input and desktop state
+SendInput
+GetAsyncKeyState
+OpenInputDesktop
+CloseDesktop
+GetUserObjectInformation
+VIRTUAL_KEY
+
+// Unelevated child processes
+GetShellWindow
+GetWindowThreadProcessId
+OpenProcess
+OpenProcessToken
+DuplicateTokenEx
+CreateEnvironmentBlock
+DestroyEnvironmentBlock
+CreateProcessWithTokenW
+CloseHandle
+
+// Service configuration
+OpenSCManager
+OpenService
+ChangeServiceConfig
+CloseServiceHandle
+
+// Authenticode
+WinVerifyTrust
+WINTRUST_DATA
+WINTRUST_FILE_INFO
+
+// Window placement and chrome
+MonitorFromPoint
+GetMonitorInfo
+GetDpiForMonitor
+GetCursorPos
+DwmSetWindowAttribute
+DWMWINDOWATTRIBUTE
+
+// Console mode
+AttachConsole

@@ -1,0 +1,16 @@
+{
+  "Version": "1.90.6-t1234567-g89abcdef",
+  "BackendState": "NeedsLogin",
+  "AuthURL": "https://login.tailscale.com/a/abcdef123456",
+  "TailscaleIPs": null,
+  "Self": {
+    "ID": "",
+    "HostName": "LAPTOP",
+    "DNSName": "",
+    "OS": "windows",
+    "TailscaleIPs": null,
+    "Online": false
+  },
+  "Health": ["You are logged out."],
+  "Peer": null
+}

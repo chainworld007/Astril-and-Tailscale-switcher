@@ -1,0 +1,68 @@
+{
+  "Version": "1.90.6-t1234567-g89abcdef",
+  "TUN": true,
+  "BackendState": "Running",
+  "HaveNodeKey": true,
+  "AuthURL": "",
+  "TailscaleIPs": ["100.64.0.5", "fd7a:115c:a1e0::5"],
+  "Self": {
+    "ID": "nSelfLaptop1CNTRL",
+    "PublicKey": "nodekey:1111111111111111111111111111111111111111111111111111111111111111",
+    "HostName": "LAPTOP",
+    "DNSName": "laptop.tail1234.ts.net.",
+    "OS": "windows",
+    "TailscaleIPs": ["100.64.0.5", "fd7a:115c:a1e0::5"],
+    "Online": true,
+    "ExitNode": false,
+    "ExitNodeOption": false
+  },
+  "Health": [],
+  "MagicDNSSuffix": "tail1234.ts.net",
+  "CurrentTailnet": {
+    "Name": "example@gmail.com",
+    "MagicDNSSuffix": "tail1234.ts.net",
+    "MagicDNSEnabled": true
+  },
+  "Peer": {
+    "nodekey:2222222222222222222222222222222222222222222222222222222222222222": {
+      "ID": "nHomePc1CNTRL",
+      "PublicKey": "nodekey:2222222222222222222222222222222222222222222222222222222222222222",
+      "HostName": "HOME-PC",
+      "DNSName": "home-pc.tail1234.ts.net.",
+      "OS": "windows",
+      "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::7"],
+      "AllowedIPs": ["100.101.102.103/32", "fd7a:115c:a1e0::7/128", "0.0.0.0/0", "::/0"],
+      "Online": true,
+      "ExitNode": true,
+      "ExitNodeOption": true,
+      "Active": true
+    },
+    "nodekey:3333333333333333333333333333333333333333333333333333333333333333": {
+      "ID": "nPhone2CNTRL",
+      "PublicKey": "nodekey:3333333333333333333333333333333333333333333333333333333333333333",
+      "HostName": "pixel-8",
+      "DNSName": "pixel-8.tail1234.ts.net.",
+      "OS": "android",
+      "TailscaleIPs": ["100.88.1.2"],
+      "Online": false,
+      "ExitNode": false,
+      "ExitNodeOption": false
+    },
+    "nodekey:4444444444444444444444444444444444444444444444444444444444444444": {
+      "ID": "nVps3CNTRL",
+      "PublicKey": "nodekey:4444444444444444444444444444444444444444444444444444444444444444",
+      "HostName": "vps-tokyo",
+      "DNSName": "vps-tokyo.tail1234.ts.net.",
+      "OS": "linux",
+      "TailscaleIPs": ["100.70.8.9"],
+      "Online": true,
+      "ExitNode": false,
+      "ExitNodeOption": true
+    }
+  },
+  "ExitNodeStatus": {
+    "ID": "nHomePc1CNTRL",
+    "Online": true,
+    "TailscaleIPs": ["100.101.102.103/32", "fd7a:115c:a1e0::7/128"]
+  }
+}

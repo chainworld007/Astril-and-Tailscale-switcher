@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TunnelSwitch.App/TunnelSwitch.App.csproj" />
+    <Project Path="src/TunnelSwitch.Core/TunnelSwitch.Core.csproj" />
+    <Project Path="src/TunnelSwitch.Windows/TunnelSwitch.Windows.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TunnelSwitch.App.Tests/TunnelSwitch.App.Tests.csproj" />
+    <Project Path="tests/TunnelSwitch.Core.Tests/TunnelSwitch.Core.Tests.csproj" />
+    <Project Path="tests/TunnelSwitch.Windows.Tests/TunnelSwitch.Windows.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/IconGen/IconGen.csproj" />
+  </Folder>
+</Solution>

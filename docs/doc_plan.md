@@ -1,6 +1,6 @@
 # Tunnel Switch: architecture and implementation plan
 
-- **Status:** design only. No code exists yet, and the switching sequence has not been tested on this laptop.
+- **Status** — Preview implementation available. See [setup and usage](../README.md) and [validation results and remaining experiments](decisions.md). This document records the original design targets. Live switching on this laptop is still unverified.
 - **Date:** 2026-12-14 (initial draft 2026-12-13)
 - **Stack:** C# and WPF on .NET 10 (long-term support until November 2028)
 - **Name:** "Tunnel Switch" is a working name.
