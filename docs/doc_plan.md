@@ -195,8 +195,11 @@ TunnelSwitch.sln
 | `H.NotifyIcon.Wpf` 2.4.1 | Tray icon; it targets .NET 10 and supports generated icons |
 | `Microsoft.Windows.CsWin32` | Generated P/Invoke (`SendInput`, DWM, iphlpapi, service config, tokens) |
 | `System.ServiceProcess.ServiceController` | Tailscale service |
+| `TaskScheduler` 2.12.2 | Creates and removes the run-at-login scheduled task (Phase 4) |
 | `Serilog` + file sink | Logs |
 | xUnit + NSubstitute | Tests |
+| `Verify.Xaml` 5.0 | Snapshot tests that render each gallery state to an image and fail when it changes (Phase 3) |
+| Velopack | Installer with updates, installed per machine into Program Files (Phase 5) |
 
 ## 7. UX design
 
@@ -417,7 +420,7 @@ The stem is light on a dark taskbar and dark on a light one. A small `tools/Icon
 - Window chrome, home page, settings page, first-run setup with a "Test hotkey" button.
 - A gallery page that shows every state from design-time data.
 
-*Done when:* every gallery state matches section 7 in screenshots at 100% and 150% scaling.
+*Done when:* every gallery state matches section 7 in screenshots at 100% and 150% scaling, and those screenshots are the Verify.Xaml baselines.
 
 **Phase 4: shell integration**
 
@@ -427,7 +430,7 @@ The stem is light on a dark taskbar and dark on a light one. A small `tools/Icon
 
 **Phase 5: hardening**
 
-- Watchdog and drift screens, sleep and network-change handling, diagnostics export, command-line verbs for scripting, installer and uninstaller.
+- Watchdog and drift screens, sleep and network-change handling, diagnostics export, command-line verbs for scripting, installer and uninstaller (Velopack).
 
 *Done when:* a soak test passes: three reboots, three sleep cycles, twenty switches, and a simulated Tailscale service start during Astrill mode.
 
