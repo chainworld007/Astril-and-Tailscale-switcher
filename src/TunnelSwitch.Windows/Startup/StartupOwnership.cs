@@ -21,6 +21,13 @@ public sealed class StartupOwnership(
 
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
 
+    /// <summary>Whether Astrill's own sign-in entry is in the current user's Run key.</summary>
+    public static bool AstrillAutostartPresent()
+    {
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: false);
+        return run?.GetValue(AstrillValue) is not null;
+    }
+
     public async Task EnforceAsync(VpnMode desired, CancellationToken ct)
     {
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true))

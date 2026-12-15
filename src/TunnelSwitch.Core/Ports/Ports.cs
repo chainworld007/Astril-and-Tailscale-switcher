@@ -128,6 +128,56 @@ public interface IStartupOwnership
     Task RestoreAsync(CancellationToken ct);
 }
 
+/// <summary>What the registered sign-in task would do, as read with administrator rights.</summary>
+public sealed record LogonTaskInfo(
+    bool Exists,
+    bool Enabled,
+    string? Executable,
+    string? Arguments,
+    int ActionCount,
+    bool RegisteredForCurrentUser,
+    bool HasLogonTrigger,
+    bool CurrentUserCanRun)
+{
+    /// <summary>The only argument the task passes, so a sign-in start stays in the tray.</summary>
+    public const string BackgroundArgument = "--background";
+
+    public static LogonTaskInfo Missing { get; } = new(false, false, null, null, 0, false, false, false);
+}
+
+/// <summary>The scheduled task that starts Tunnel Switch elevated at sign-in.</summary>
+public interface ILogonTask
+{
+    LogonTaskInfo Describe();
+
+    void Install(string processPath);
+
+    void Uninstall();
+}
+
+/// <summary>Files and registry values outside Tunnel Switch's settings that an earlier install can leave behind.</summary>
+public interface IInstallEnvironment
+{
+    /// <summary>The folder this copy runs from.</summary>
+    string RunningFrom { get; }
+
+    /// <summary>The executable a sign-in task must start, or null when this copy isn't installed under Program Files.</summary>
+    string? InstalledExecutable { get; }
+
+    bool FileExists(string path);
+
+    bool AstrillAutostartPresent();
+
+    bool TailscaleStartupShortcutPresent();
+
+    bool SuppressedTailscaleShortcutPresent();
+
+    /// <summary>Temporary files left by a settings or state write that never finished.</summary>
+    IReadOnlyList<string> FindInterruptedWrites();
+
+    void DeleteInterruptedWrite(string path);
+}
+
 public sealed record SwitchPorts(
     ITailscaleService TailscaleService,
     ITailscaleClient Tailscale,

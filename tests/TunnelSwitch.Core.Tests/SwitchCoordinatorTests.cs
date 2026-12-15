@@ -211,7 +211,8 @@ public class SwitchCoordinatorTests
 
         Assert.Equal(SwitchOutcome.NeedsExitNode, result.Outcome);
         Assert.Equal(VpnMode.Astrill, result.Final);
-        Assert.Empty(h.System.Calls);
+        Assert.Equal(["svc.query", "astrill.probe", "adapter.probe", "routes.probe"], h.System.Calls);
+        Assert.True(h.System.AstrillTunnel);
     }
 
     [Fact]
@@ -227,7 +228,7 @@ public class SwitchCoordinatorTests
     }
 
     [Fact]
-    public async Task Stage_one_failure_reports_without_rolling_back()
+    public async Task Stage_one_stop_failure_restores_the_exit_node_already_disconnected()
     {
         var system = new FakeSystem().InTailscaleMode();
         system.FailingOperations.Add("svc.stop");
@@ -235,14 +236,93 @@ public class SwitchCoordinatorTests
 
         var result = await h.Coordinator.SwitchAsync(VpnMode.Astrill, ct: Ct);
 
-        Assert.Equal(SwitchOutcome.Failed, result.Outcome);
+        Assert.Equal(SwitchOutcome.ReturnedToPrevious, result.Outcome);
         Assert.Equal("Turn off Tailscale", result.FailedStage);
         Assert.Equal(VpnMode.Tailscale, result.Final);
         Assert.DoesNotContain("adapter.recreate", system.Calls);
-        Assert.DoesNotContain("ts.up", system.Calls);
+        Assert.Contains("ts.up", system.Calls);
+        Assert.Equal(system.Peers[0].Id, system.ExitNodeId);
+        Assert.Equal(EgressKind.Tailscale, system.Egress);
+        Assert.Equal(EffectiveMode.Tailscale, h.Store.Current.Effective?.Mode);
         var failed = Assert.IsType<FailedState>(h.Store.Current.State);
-        Assert.Null(failed.ReturnedTo);
+        Assert.Equal(VpnMode.Tailscale, failed.ReturnedTo);
         Assert.Equal(VpnMode.Tailscale, h.Store.Current.Desired);
+    }
+
+    [Fact]
+    public async Task Stage_one_close_failure_reconnects_the_disconnected_astrill_tunnel()
+    {
+        var system = new FakeSystem().InAstrillMode();
+        system.FailingOperations.Add("astrill.exit");
+        using var h = new Harness(VpnMode.Astrill, system: system);
+
+        var result = await h.Coordinator.SwitchAsync(VpnMode.Tailscale, ct: Ct);
+
+        Assert.Equal(SwitchOutcome.ReturnedToPrevious, result.Outcome);
+        Assert.Equal(VpnMode.Astrill, result.Final);
+        Assert.Equal(2, system.TogglePresses);
+        Assert.Equal(EgressKind.Astrill, system.Egress);
+        Assert.DoesNotContain("svc.start", system.Calls);
+    }
+
+    [Fact]
+    public async Task Failed_first_action_leaves_a_working_vpn_untouched()
+    {
+        var system = new FakeSystem().InAstrillMode();
+        system.FailingOperations.Add("astrill.toggle");
+        using var h = new Harness(VpnMode.Astrill, system: system);
+
+        var result = await h.Coordinator.SwitchAsync(VpnMode.Tailscale, ct: Ct);
+
+        Assert.Equal(SwitchOutcome.Failed, result.Outcome);
+        Assert.Equal(VpnMode.Astrill, result.Final);
+        Assert.Equal(EffectiveMode.Astrill, h.Store.Current.Effective?.Mode);
+        Assert.Null(Assert.IsType<FailedState>(h.Store.Current.State).ReturnedTo);
+        Assert.DoesNotContain("svc.start", system.Calls);
+        Assert.DoesNotContain("dns.flush", system.Calls);
+    }
+
+    [Theory]
+    [InlineData(true, null, "Unknown")]
+    [InlineData(false, VpnMode.Direct, "Direct")]
+    public async Task Failed_shutdown_and_recovery_report_only_observed_egress(bool probeFails, VpnMode? expected, string display)
+    {
+        var system = new FakeSystem().InTailscaleMode();
+        system.FailingOperations.UnionWith(["svc.stop", "ts.up"]);
+        system.BeforeOperation = op =>
+        {
+            if (probeFails && op == "ts.up") system.FailingOperations.Add("routes.probe");
+            return Task.CompletedTask;
+        };
+        using var h = new Harness(VpnMode.Tailscale, system: system);
+
+        var result = await h.Coordinator.SwitchAsync(VpnMode.Astrill, ct: Ct);
+
+        Assert.Equal(SwitchOutcome.Failed, result.Outcome);
+        Assert.False(result.Verified);
+        Assert.Equal(expected, result.Final);
+        Assert.Equal(display, result.FinalName);
+        Assert.Equal(probeFails ? EffectiveMode.Unknown : EffectiveMode.Direct, h.Store.Current.Effective?.Mode);
+        Assert.Equal(VpnMode.Tailscale, h.Store.Current.Desired);
+        Assert.True(Assert.IsType<FailedState>(h.Store.Current.State).ReturnFailed);
+    }
+
+    [Theory]
+    [InlineData(VpnMode.Direct)]
+    [InlineData(VpnMode.Astrill)]
+    public async Task Unmanaged_tray_survives_switching_away_from_tailscale(VpnMode target)
+    {
+        var system = new FakeSystem().InTailscaleMode();
+        var settings = Harness.WithExitNode with { Tailscale = Harness.WithExitNode.Tailscale with { ManageTrayApp = false } };
+        using var h = new Harness(VpnMode.Tailscale, settings, system);
+
+        var result = await h.Coordinator.SwitchAsync(target, ct: Ct);
+
+        Assert.True(result.Succeeded);
+        Assert.True(system.TrayRunning);
+        Assert.DoesNotContain("ts.tray.close", system.Calls);
+        Assert.Equal(ServiceRunState.Stopped, system.ServiceState);
+        Assert.Equal(ServiceStartType.Disabled, system.StartType);
     }
 
     [Fact]
@@ -306,7 +386,7 @@ public class SwitchCoordinatorTests
     }
 
     [Fact]
-    public async Task Repair_of_the_current_mode_that_fails_does_not_drop_to_Direct()
+    public async Task Failed_repair_reports_direct_traffic_but_keeps_the_astrill_preference()
     {
         var system = new FakeSystem { ToggleWorks = false };
         using var h = new Harness(VpnMode.Astrill, system: system);
@@ -314,7 +394,8 @@ public class SwitchCoordinatorTests
         var result = await h.Coordinator.SwitchAsync(VpnMode.Astrill, SwitchOrigin.Repair, Ct);
 
         Assert.Equal(SwitchOutcome.Failed, result.Outcome);
-        Assert.Equal(VpnMode.Astrill, result.Final);
+        Assert.Equal(VpnMode.Direct, result.Final);
+        Assert.Equal(EffectiveMode.Direct, h.Store.Current.Effective?.Mode);
         Assert.Equal("Connect Astrill", result.FailedStage);
         Assert.Equal(VpnMode.Astrill, h.Store.Current.Desired);
     }
@@ -391,6 +472,39 @@ public class SwitchCoordinatorTests
         Assert.Equal(VpnMode.Direct, result.Final);
         Assert.Equal(ServiceRunState.Stopped, system.ServiceState);
         Assert.DoesNotContain("adapter.recreate", system.Calls);
+    }
+
+    [Fact]
+    public async Task Shutdown_waits_for_an_atomic_step_and_rollback_then_refuses_new_work()
+    {
+        var system = new FakeSystem().InAstrillMode();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rollingBack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recover = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        system.BeforeOperation = op =>
+        {
+            if (op == "svc.start") { entered.TrySetResult(); return release.Task; }
+            if (op == "adapter.recreate") { rollingBack.TrySetResult(); return recover.Task; }
+            return Task.CompletedTask;
+        };
+        using var h = new Harness(VpnMode.Astrill, system: system, timings: SwitchTimings.Default);
+        var switching = h.Coordinator.SwitchAsync(VpnMode.Tailscale, ct: Ct);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        var shutdown = h.Coordinator.ShutdownAsync(Timeout.InfiniteTimeSpan);
+        Assert.False(shutdown.IsCompleted);
+        release.SetResult();
+        await rollingBack.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        Assert.False(shutdown.IsCompleted);
+        recover.SetResult();
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(SwitchOutcome.Cancelled, (await switching).Outcome);
+        Assert.Equal(EgressKind.Astrill, system.Egress);
+        Assert.Equal(new IdleState(VpnMode.Astrill, true), h.Store.Current.State);
+        Assert.Null(h.Coordinator.TryBeginMaintenance());
+        Assert.Equal(SwitchOutcome.Rejected, (await h.Coordinator.SwitchAsync(VpnMode.Direct, ct: Ct)).Outcome);
+        Assert.Equal(EgressKind.Astrill, system.Egress);
     }
 
     [Fact]

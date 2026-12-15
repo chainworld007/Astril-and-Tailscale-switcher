@@ -313,7 +313,7 @@ internal sealed class FakeSystem
         {
             await s.Op("routes.probe");
             var egress = s.Egress;
-            string[] targets = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+            string[] targets = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "149.112.112.112", "208.67.222.222"];
             return new RouteState(egress, s.PhysicalRoute, egress.ToString(),
                 targets.Select(a => new RouteTarget(a, egress, egress.ToString())).ToArray());
         }

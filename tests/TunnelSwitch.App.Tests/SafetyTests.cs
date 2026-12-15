@@ -56,7 +56,8 @@ public class SafetyTests
         var state = GalleryStates.All.Single(g => g.Name == "astrill-on");
         var view = StatusPresenter.Present(state.Snapshot with { State = new IdleState(VpnMode.Astrill, false) },
             state.Settings, GalleryStates.Now);
-        Assert.Equal("All traffic goes through Astrill", view.Status.Headline);
+        Assert.Equal("IPv4 routes use Astrill", view.Status.Headline);
+        Assert.True(view.Status.Verified);
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using TunnelSwitch.Core.Input;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.State;
 using TunnelSwitch.Core.Tailscale;
@@ -15,6 +16,8 @@ public sealed record ExitNodeChoice(ExitNodeSetting Setting, string Label)
 {
     public override string ToString() => Label;
 }
+
+public sealed record InstallIssueRow(string Title, string Detail);
 
 /// <summary>Edits a copy of the settings; nothing is written until Save.</summary>
 public partial class SettingsViewModel(
@@ -43,6 +46,16 @@ public partial class SettingsViewModel(
     [ObservableProperty] private NotificationLevel _notifications;
     [ObservableProperty] private string? _saveError;
     [ObservableProperty] private bool _isBusy;
+    [ObservableProperty] private string _installSummary = "Not checked yet.";
+    [ObservableProperty] private string? _installMessage;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(FixInstallationCommand))]
+    private bool _canFixInstall;
+
+    private InstallReport? _installReport;
+
+    public ObservableCollection<InstallIssueRow> InstallIssues { get; } = [];
 
     public IReadOnlyList<Choice<RestoreMode>> RestoreModes { get; } =
     [
@@ -84,8 +97,14 @@ public partial class SettingsViewModel(
         ? "Enter the device name shown in Tailscale. Tunnel Switch checks it when connecting."
         : "Pick a device or type its Tailscale name.";
 
-    public void Load()
+    /// <param name="checkInstallation">Also look for setup left by earlier versions (the Settings page shows it).</param>
+    public void Load(bool checkInstallation = false)
     {
+        if (checkInstallation)
+        {
+            _ = CheckInstallation();
+        }
+
         var s = settings.Current;
         LaunchAtLogin = s.Startup.LaunchAtLogin;
         RestoreMode = s.Startup.RestoreMode;
@@ -136,11 +155,55 @@ public partial class SettingsViewModel(
     [RelayCommand]
     private Task FinishFirstRun() => ApplyAsync(firstRun: true);
 
+    [RelayCommand]
+    private async Task CheckInstallation()
+    {
+        InstallMessage = null;
+        ApplyInstallation(await actions.CheckInstallationAsync());
+    }
+
+    [RelayCommand(CanExecute = nameof(CanFixInstall))]
+    private async Task FixInstallation()
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        InstallMessage = "Fixing…";
+        try
+        {
+            ApplyInstallation(await actions.RepairInstallationAsync());
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void ApplyInstallation(InstallationResult result)
+    {
+        if (result.Report is { } report)
+        {
+            _installReport = report;
+            InstallIssues.Clear();
+            foreach (var issue in report.Issues)
+            {
+                InstallIssues.Add(new InstallIssueRow(issue.Title, issue.Detail));
+            }
+
+            InstallSummary = report.Summary;
+            CanFixInstall = report.NeedsRepair;
+        }
+
+        InstallMessage = result.Message;
+    }
+
     private async Task ApplyAsync(bool firstRun)
     {
         if (IsBusy || HotkeyError != null) return;
         var previous = settings.Current.Startup.LaunchAtLogin;
-        var updateTask = firstRun || previous != LaunchAtLogin;
+        // The saved preference defaults to on, so an unfinished first run or an earlier version can leave it on
+        // with no working task. Re-register whenever the last check found the task missing or outdated.
+        var taskNeedsRepair = LaunchAtLogin && _installReport?.Issues.Any(i => i.AffectsLogonTask) == true;
+        var updateTask = firstRun || previous != LaunchAtLogin || taskNeedsRepair;
         IsBusy = true;
         try
         {

@@ -14,7 +14,13 @@ public static class JsonFiles
     public static T? Read<T>(string path)
     {
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<T>(json, Options);
+        var value = JsonSerializer.Deserialize<T>(json, Options);
+        return value switch
+        {
+            AppSettings settings => (T)(object)settings.Normalize(),
+            PersistedState state => (T)(object)state.Normalize(),
+            _ => value,
+        };
     }
 
     public static void WriteAtomic<T>(string path, T value)

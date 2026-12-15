@@ -42,6 +42,45 @@ public sealed record AppSettings
     public SwitchingSettings Switching { get; init; } = new();
     public WatchdogSettings Watchdog { get; init; } = new();
     public UiSettings Ui { get; init; } = new();
+
+    // Explicit JSON nulls bypass property initializers. Preserve valid sibling preferences.
+    internal AppSettings Normalize()
+    {
+        var startup = Startup ?? new();
+        var astrill = Astrill ?? new();
+        var detection = astrill.Detection ?? new();
+        var defaults = new AstrillDetection();
+        var tailscale = Tailscale ?? new();
+        var switching = Switching ?? new();
+        var ui = Ui ?? new();
+
+        return this with
+        {
+            Startup = startup with { RestoreMode = Enum.IsDefined(startup.RestoreMode) ? startup.RestoreMode : RestoreMode.Last },
+            Astrill = astrill with
+            {
+                Hotkey = astrill.Hotkey ?? new AstrillSettings().Hotkey,
+                AdapterFixup = Enum.IsDefined(astrill.AdapterFixup) ? astrill.AdapterFixup : AdapterFixup.Off,
+                Detection = detection with
+                {
+                    AdapterName = NonBlank(detection.AdapterName, defaults.AdapterName),
+                    WireGuardProcess = NonBlank(detection.WireGuardProcess, defaults.WireGuardProcess),
+                    OpenVpnProcess = NonBlank(detection.OpenVpnProcess, defaults.OpenVpnProcess),
+                    HelperService = NonBlank(detection.HelperService, defaults.HelperService),
+                },
+            },
+            Tailscale = tailscale with { ExitNode = (tailscale.ExitNode ?? new ExitNodeSetting()).Normalize() },
+            Switching = switching with { OnFailure = Enum.IsDefined(switching.OnFailure) ? switching.OnFailure : FailurePolicy.ReturnToPrevious },
+            Watchdog = Watchdog ?? new(),
+            Ui = ui with
+            {
+                Theme = Enum.IsDefined(ui.Theme) ? ui.Theme : ThemePreference.System,
+                Notifications = Enum.IsDefined(ui.Notifications) ? ui.Notifications : NotificationLevel.SwitchesAndErrors,
+            },
+        };
+
+        static string NonBlank(string? value, string fallback) => string.IsNullOrWhiteSpace(value) ? fallback : value;
+    }
 }
 
 public sealed record StartupSettings
@@ -77,6 +116,13 @@ public sealed record ExitNodeSetting
     public string Ip { get; init; } = "";
 
     public bool IsConfigured => Id.Length > 0 || Name.Length > 0;
+
+    internal ExitNodeSetting Normalize() => this with
+    {
+        Id = Id?.Trim() ?? "",
+        Name = Name?.Trim() ?? "",
+        Ip = Ip?.Trim() ?? "",
+    };
 }
 
 public sealed record TailscaleSettings

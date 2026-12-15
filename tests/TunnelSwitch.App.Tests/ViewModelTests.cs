@@ -1,6 +1,7 @@
 using TunnelSwitch.App.Presentation;
 using TunnelSwitch.App.Shell;
 using TunnelSwitch.App.ViewModels;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.State;
@@ -23,6 +24,15 @@ public class ViewModelTests
         public string? OpenLogs() => null;
         public Task<string> TestHotkeyAsync(string hotkey) { Calls.Add($"test-hotkey:{hotkey}"); return Task.FromResult("ok"); }
         public Task<string?> ApplyLaunchAtLoginAsync(bool enabled) { Calls.Add($"launch-at-login:{enabled}"); return Task.FromResult(StartupError); }
+        // Checks are read-only and run whenever Settings opens, so they aren't recorded in Calls.
+        public InstallReport Installation { get; set; } = new(DateTimeOffset.MinValue, []);
+        public InstallRepair? Repair { get; set; }
+        public Task<InstallationResult> CheckInstallationAsync() => Task.FromResult(new InstallationResult(Installation));
+        public Task<InstallationResult> RepairInstallationAsync()
+        {
+            Calls.Add("repair-install");
+            return Task.FromResult(Repair is { } r ? new InstallationResult(r.After, r.Summary) : new InstallationResult(Installation));
+        }
         public void Navigate(AppPage page) => Calls.Add($"navigate:{page}");
         public void HideWindow() => Calls.Add("hide");
         public void Quit() => Calls.Add("quit");
@@ -235,6 +245,83 @@ public class ViewModelTests
         await vm.SettingsPage.FinishFirstRunCommand.ExecuteAsync(null);
 
         Assert.Equal(["launch-at-login:True", "navigate:Home"], actions.Calls);
+    }
+
+    private static InstallReport Report(params InstallIssue[] issues) => new(DateTimeOffset.UnixEpoch, issues);
+
+    [Fact]
+    public async Task Saving_settings_re_registers_a_missing_sign_in_task_even_when_the_option_did_not_change()
+    {
+        var (vm, actions, settings, _) = Create("direct");
+        Assert.True(settings.Current.Startup.LaunchAtLogin);
+        actions.Installation = Report(new InstallIssue(InstallIssueKind.LogonTaskMissing, "The sign-in task is missing", "detail"));
+
+        vm.ShowPage(AppPage.Settings);
+        await vm.SettingsPage.SaveAndCloseCommand.ExecuteAsync(null);
+
+        Assert.Equal(["launch-at-login:True", "navigate:Home"], actions.Calls);
+    }
+
+    [Fact]
+    public async Task Saving_settings_leaves_a_healthy_sign_in_task_alone()
+    {
+        var (vm, actions, _, _) = Create("direct");
+        actions.Installation = Report(new InstallIssue(InstallIssueKind.InterruptedWrite, "Leftover temporary files", "detail"));
+
+        vm.ShowPage(AppPage.Settings);
+        await vm.SettingsPage.SaveAndCloseCommand.ExecuteAsync(null);
+
+        Assert.Equal(["navigate:Home"], actions.Calls);
+    }
+
+    [Fact]
+    public async Task Fix_problems_shows_the_repaired_installation()
+    {
+        var (vm, actions, _, _) = Create("direct");
+        var issue = new InstallIssue(InstallIssueKind.VpnAutostartReturned, "VPN autostart is back", "detail");
+        actions.Installation = Report(issue);
+        var page = vm.SettingsPage;
+
+        vm.ShowPage(AppPage.Settings);
+
+        Assert.Equal("Found 1 problem.", page.InstallSummary);
+        Assert.Equal(["VPN autostart is back"], page.InstallIssues.Select(i => i.Title));
+        Assert.True(page.FixInstallationCommand.CanExecute(null));
+
+        actions.Repair = new InstallRepair(Report(issue), Report(), []);
+        await page.FixInstallationCommand.ExecuteAsync(null);
+
+        Assert.Equal(["repair-install"], actions.Calls);
+        Assert.Empty(page.InstallIssues);
+        Assert.Equal("No problems found.", page.InstallSummary);
+        Assert.Equal("Fixed 1 problem.", page.InstallMessage);
+        Assert.False(page.FixInstallationCommand.CanExecute(null));
+        Assert.False(page.IsBusy);
+    }
+
+    [Fact]
+    public void Findings_that_cannot_be_fixed_are_shown_without_enabling_fix()
+    {
+        var (vm, actions, _, _) = Create("direct");
+        actions.Installation = Report(new InstallIssue(InstallIssueKind.NotInstalledCopy, "Sign-in startup can't be checked from this copy", "detail", CanFix: false));
+
+        vm.ShowPage(AppPage.Settings);
+
+        Assert.Single(vm.SettingsPage.InstallIssues);
+        Assert.Equal("Some checks were skipped.", vm.SettingsPage.InstallSummary);
+        Assert.False(vm.SettingsPage.FixInstallationCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void First_run_does_not_check_the_installation()
+    {
+        var (vm, actions, _, _) = Create("direct");
+        actions.Installation = Report(new InstallIssue(InstallIssueKind.LogonTaskMissing, "The sign-in task is missing", "detail"));
+
+        vm.ShowPage(AppPage.FirstRun);
+
+        Assert.Empty(vm.SettingsPage.InstallIssues);
+        Assert.Equal("Not checked yet.", vm.SettingsPage.InstallSummary);
     }
 
     [Theory]

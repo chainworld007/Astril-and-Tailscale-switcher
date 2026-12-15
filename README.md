@@ -17,19 +17,21 @@ $app = '.\src\TunnelSwitch.App\bin\Release\net10.0-windows\TunnelSwitch.exe'
 & $app --probe --console | Out-Host
 ```
 
-Gallery mode uses sample data and performs no VPN, startup or service operations. The read-only probe reports current routes and VPN state. It only checks the public IPv4 address if you add `--ip`. The chosen mode defaults to Direct until the first normal launch adopts a detected mode.
+Gallery mode uses sample data and performs no VPN, startup or service operations. The read-only probe reports current routes and VPN state. It only checks the public IPv4 address if you add `--ip`. On first launch the app adopts a confirmed connection. If the connection is offline, ambiguous or unavailable, it leaves the VPNs alone and waits for you to choose a mode.
 
 ## Set up the installed app
 
 1. Keep an Astrill installer available for adapter recovery. Configure **Ctrl+Alt+Shift+A** under **Astrill → Settings → User Interface → Hot Key** or enter the matching shortcut in Tunnel Switch. **Test hotkey** toggles the live VPN.
 2. Arrange a maintenance window. Close Astrill before installing or starting Tailscale. Starting the Tailscale service can remove Astrill's Wintun adapter. Sign in through the Tailscale app and make sure another device is [available as an exit node](https://tailscale.com/docs/features/exit-nodes). Tunnel Switch does not manage credentials.
-3. Install the self-contained `artifacts\TunnelSwitch-0.1.1-win-x64.msi` under Program Files. The local build is unsigned. The build script generates a SHA-256 file next to it. Use the MSI for elevated startup. Development builds can run manually and cannot register a sign-in task from the checkout.
-4. Open Tunnel Switch and choose an exit node or enter its unique device name. After a successful connection the app saves the stable device ID. Optional sign-in startup registers an elevated scheduled task and takes over the VPNs' startup entries. If the task cannot start, launch as administrator and check Settings.
-5. Use **Astrill**, **Tailscale**, or **Turn both off**. Direct disconnects the VPNs. Closing the window leaves the app in the tray. Right-click the tray icon for settings, exit-node selection, or Quit.
+3. Install the self-contained `artifacts\TunnelSwitch-0.1.2-win-x64.msi` under Program Files. The local build is unsigned. The build script generates a SHA-256 file next to it. Use the MSI for elevated startup. Development builds can run manually and cannot register a sign-in task from the checkout.
+4. Open Tunnel Switch and choose an exit node or enter its unique device name. After a successful connection the app saves the stable device ID. If you replace that device, select the replacement explicitly even if it has the same name. Optional sign-in startup registers an elevated scheduled task and takes over the VPNs' startup entries. If the task cannot start, launch as administrator and check Settings.
+5. Use **Astrill**, **Tailscale**, or **Turn both off**. Direct disconnects the VPNs. Closing the window leaves the app in the tray. Right-click the tray icon for settings, exit-node selection, or Quit. Quitting during a switch requests cancellation and waits for cleanup and recovery.
 
-Switching may briefly expose traffic directly. There is no firewall kill switch. Verification checks IPv4 routes, DNS and an optional fresh public IPv4 lookup through Cloudflare or ipify. It does not test IPv6 or prove every application is using the tunnel. A failed public-IP lookup alone keeps the tunnel connected. A hard failure after the initial shutdown stage normally attempts to restore the previous mode. Check the live route after any failure.
+Switching may briefly expose traffic directly. There is no firewall kill switch. Verification checks five destinations across both halves of IPv4, DNS and an optional public IPv4 lookup through Cloudflare or ipify. A VPN must also have a default route or both half-default routes on the same active tunnel. These checks do not test IPv6 or prove every application is using the tunnel. A failed public-IP lookup alone keeps the tunnel connected.
 
-The app changes the Tailscale service to Manual when using it and stops and disables it when switching away. Updates to either VPN may change startup settings or adapter behavior. Use the watchdog warning and Repair to reconcile unexpected changes. Run only one interactive user session with Tunnel Switch on a machine.
+If a switch fails, the app checks the connection again. By default it attempts to restore a previous VPN that was disconnected, even if the first shutdown stage failed partway through. If the final connection cannot be confirmed, the result is **Unknown**. Check the live route after any failure.
+
+At startup, Tailscale counts as restored only when the selected exit node is online and carrying the IPv4 routes. The watchdog warns if the active node changes. Disabling tray management leaves the Tailscale tray process alone. The app still sets the service to Manual when using it and stops and disables it when switching away. Updates to either VPN may change startup settings or adapter behavior. Use the watchdog warning and Repair to reconcile unexpected changes. Run only one interactive user session with Tunnel Switch on a machine.
 
 ## Shortcuts and scripting
 
@@ -83,6 +85,23 @@ For more network detail, `./tools/probe.ps1` saves Windows routes, DNS and NRPT 
 ## Upgrades and removal
 - Before uninstalling, quit from the tray and run `& $app --uninstall-cleanup | Out-Host` as the original administrator. This removes the logon task and restores backed-up startup entries and the Tailscale service start type. The installer also requests cleanup during removal. Uninstall through Windows Settings. Settings and logs remain under ProgramData. Cleanup does not change which tunnel is connected or rebuild missing adapters.
 - Quit after a switch finishes before upgrading. The app does not fetch or automatically apply updates.
+
+### Check the installation
+
+Settings and the startup backup in ProgramData survive upgrades and removal, so an earlier version can leave sign-in startup in a state the new version never revisits. At each start (except first run) the tray app checks for:
+
+| Problem | Fix |
+| --- | --- |
+| **Start when I sign in** is on but the logon task is missing, starts another or deleted copy, has other arguments, belongs to another account, has no sign-in trigger or is disabled | Registers the task again for this copy |
+| The task doesn't let your account start it, so every launch shows a UAC prompt | Registers the task again with the Execute grant |
+| Sign-in startup is off but a task still starts the app | Removes the task and restores Astrill's and Tailscale's own startup |
+| Astrill's `Run` entry or Tailscale's Startup shortcut came back after a mode was chosen | Moves them aside again and records them for uninstall |
+| Tailscale's shortcut is in `suppressed` but `state.json` no longer records it | Records it so uninstall cleanup restores it |
+| Temporary `settings.json.tmp` or `state.json.tmp` files older than five minutes | Deletes them |
+
+If something needs attention, a notification appears once per session. Open **Settings → Installation** to see the details and use **Fix problems**. Saving Settings with **Start when I sign in** checked also registers a missing or outdated task again. A copy outside Program Files reports that it can't check sign-in startup and changes nothing.
+
+From an elevated terminal, `& $app --check-install | Out-Host` prints the same report without changing anything. Exit code 0 means no problems and 1 means problems were found. Quit the tray app, then add `--fix` to repair them. The exit code is 0 only when no fixable problems remain. Repairs never connect or disconnect a VPN, rebuild adapters, or start or stop the Tailscale service. Taking back VPN autostart can change the Tailscale service's start type, just as sign-in startup does. The watchdog still reports a running Tailscale service outside Tailscale mode, and you repair it by switching.
 
 ## Build, test, package
 

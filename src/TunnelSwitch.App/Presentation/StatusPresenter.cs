@@ -1,7 +1,9 @@
 using System.Globalization;
+using TunnelSwitch.Core.Classification;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.State;
+using TunnelSwitch.Core.Tailscale;
 
 namespace TunnelSwitch.App.Presentation;
 
@@ -11,7 +13,7 @@ public static class StatusPresenter
     public static HomeView Present(AppSnapshot snapshot, AppSettings settings, DateTimeOffset now)
     {
         var system = snapshot.System;
-        var exitNode = system?.Tailscale.Status?.ActiveExitNodePeer?.DisplayName ?? ExitNodeName(settings);
+        var exitNode = ActiveExitNodeName(system, settings);
         var status = PresentStatus(snapshot, settings, now);
         var astrill = PresentTile(VpnMode.Astrill, snapshot, settings);
         var tailscale = PresentTile(VpnMode.Tailscale, snapshot, settings);
@@ -39,10 +41,14 @@ public static class StatusPresenter
         var ip = system?.PublicIp;
         var address = ip?.Address;
         var country = ip?.Country ?? ip?.CountryCode;
-        var exitNode = system?.Tailscale.Status?.ActiveExitNodePeer?.DisplayName ?? ExitNodeName(settings);
+        var exitNode = ActiveExitNodeName(system, settings);
 
         switch (snapshot.State)
         {
+            case AwaitingModeChoiceState:
+                return new StatusView("Choose a connection", StatusTone.Warning, null, null, null, false,
+                    "The initial connection was unclear. Choose a VPN or turn both off to continue.");
+
             case SwitchingState switching:
             {
                 var current = switching.CurrentStage >= 0 ? switching.Stages[switching.CurrentStage].Title : "Finishing";
@@ -61,10 +67,16 @@ public static class StatusPresenter
                     $"Will restore {ModeText.Name(waiting.Desired)} once online.", "Stay Direct", UiAction.StayDirect);
 
             case FailedState failed:
-                return PresentFailure(failed, address, country);
+                return PresentFailure(failed, system, address, country);
         }
 
-        if (snapshot.Drift is { } drift)
+        var drift = snapshot.Drift;
+        // The watchdog can be disabled or in its grace period. Never verify a different device.
+        if (drift == null && snapshot.Desired == VpnMode.Tailscale && ObservedMode(snapshot) == VpnMode.Tailscale
+            && system?.Tailscale.Status is { } active && settings.Tailscale.ExitNode.IsConfigured
+            && !ExitNodeResolver.IsActive(active, settings.Tailscale.ExitNode))
+            drift = DriftIssue.ExitNodeChanged;
+        if (drift != null)
         {
             return drift.Kind == DriftKind.NoNetwork
                 ? new StatusView(drift.Title, StatusTone.Warning, null, null, null, false, drift.Message)
@@ -112,7 +124,7 @@ public static class StatusPresenter
                 var protocol = system?.Astrill.Protocol is { } p and not AstrillProtocol.Unknown ? ModeText.Name(p) : "Astrill";
                 var connectedSince = system?.Astrill.ConnectedSince ?? since;
                 return verified
-                    ? new StatusView("All traffic goes through Astrill", StatusTone.Astrill, address, country, "Verified", true,
+                    ? new StatusView("IPv4 routes use Astrill", StatusTone.Astrill, address, country, "Verified", true,
                         connectedSince is { } c ? $"{protocol} · connected {FormatUptime(now - c)}" : protocol)
                     : new StatusView("Connected to Astrill (not verified)", StatusTone.Astrill, address, country, "Not verified", false,
                         "Traffic is routed through Astrill, but public IP check failed.");
@@ -120,7 +132,7 @@ public static class StatusPresenter
 
             case VpnMode.Tailscale:
                 return verified
-                    ? new StatusView("All traffic goes through Tailscale", StatusTone.Tailscale, address, country, "Verified", true,
+                    ? new StatusView("IPv4 routes use Tailscale", StatusTone.Tailscale, address, country, "Verified", true,
                         since is { } t ? $"Exit node {exitNode} · connected {FormatUptime(now - t)}" : $"Exit node {exitNode}")
                     : new StatusView("Connected to Tailscale (not verified)", StatusTone.Tailscale, address, country, "Not verified", false,
                         "Traffic is routed through Tailscale, but public IP check failed.");
@@ -130,12 +142,16 @@ public static class StatusPresenter
         }
     }
 
-    private static StatusView PresentFailure(FailedState failed, string? address, string? country)
+    private static StatusView PresentFailure(FailedState failed, SystemSnapshot? system, string? address, string? country)
     {
         var target = ModeText.Name(failed.Target);
         var reason = failed.Reason.TrimEnd('.') + ".";
+        var observed = system == null ? null : ModeClassifier.ConfirmedMode(system);
         var message = failed switch
         {
+            _ when system != null && observed == null => $"Current connection unknown. {reason}",
+            _ when observed == VpnMode.Direct && failed.ReturnedTo != VpnMode.Direct => $"Traffic is direct. {reason}",
+            _ when observed is { } active && active != failed.ReturnedTo => $"Traffic uses {ModeText.Name(active)}. {reason}",
             { ReturnedTo: VpnMode.Direct, ReturnFailed: true } => $"{reason} Couldn't go back either, so traffic is direct.",
             { ReturnedTo: { } back } when back != failed.Target => $"{reason} Went back to {ModeText.Name(back)}.",
             _ => reason,
@@ -197,7 +213,7 @@ public static class StatusPresenter
         SwitchingState switching => new FooterView("Cancel", UiAction.Cancel, switching.CanCancel),
         CountdownState or WaitingForNetworkState => new FooterView("Stay Direct", UiAction.StayDirect, true),
         _ => new FooterView("Turn both off", UiAction.SwitchDirect,
-            snapshot.Desired != VpnMode.Direct || snapshot.Effective?.Mode is not (null or EffectiveMode.Direct)
+            snapshot.State is AwaitingModeChoiceState || snapshot.Desired != VpnMode.Direct || snapshot.Effective?.Mode is not (null or EffectiveMode.Direct)
                 || snapshot.System?.Tailscale.ServiceActive == true),
     };
 
@@ -276,7 +292,7 @@ public static class StatusPresenter
             EgressKind.Split => new ActivityRow(ActivityIcon.Fail, "Route", "split across interfaces"),
             EgressKind.None => new ActivityRow(ActivityIcon.Warn, "Route", "no route"),
             var egress when egress == Expected(desired) => new ActivityRow(ActivityIcon.Ok, "Route",
-                egress == EgressKind.Physical ? $"direct via {route.InterfaceName}" : $"all traffic through {ModeText.Name(egress)}"),
+                egress == EgressKind.Physical ? $"direct via {route.InterfaceName}" : $"IPv4 through {ModeText.Name(egress)}"),
             var egress => new ActivityRow(ActivityIcon.Fail, "Route", $"through {ModeText.Name(egress)}"),
         };
 
@@ -328,6 +344,15 @@ public static class StatusPresenter
         VpnMode.Tailscale => TrayGlyph.Tailscale,
         _ => TrayGlyph.Direct,
     };
+
+    private static string ActiveExitNodeName(SystemSnapshot? system, AppSettings settings)
+    {
+        var status = system?.Tailscale.Status;
+        if (status?.ActiveExitNodePeer is { } peer) return peer.DisplayName;
+        if (status?.ExitNode != null && !ExitNodeResolver.IsActive(status, settings.Tailscale.ExitNode))
+            return "another device";
+        return ExitNodeName(settings);
+    }
 
     private static string ExitNodeName(AppSettings settings)
     {

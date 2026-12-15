@@ -7,6 +7,7 @@ using TunnelSwitch.App.Hosting;
 using TunnelSwitch.App.Presentation;
 using TunnelSwitch.App.ViewModels;
 using TunnelSwitch.App.Views;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Ipc;
 using TunnelSwitch.Core.Input;
 using TunnelSwitch.Windows.Input;
@@ -31,6 +32,7 @@ public sealed class ShellController(
     IStateFile stateFile,
     ScheduledTaskManager tasks,
     IStartupOwnership ownership,
+    InstallationDoctor doctor,
     IAstrillController astrill,
     ITailscaleService tailscale,
     HotkeySender hotkeys,
@@ -46,6 +48,7 @@ public sealed class ShellController(
     private DriftKind? _lastDrift;
     private bool _quitting;
     private bool _positioned;
+    private int _installNoticeShown;
 
     public void Start(bool showWindow, bool firstRun)
     {
@@ -73,6 +76,7 @@ public sealed class ShellController(
 
         coordinator.Completed += OnSwitchCompleted;
         store.Changed += OnStoreChanged;
+        doctor.Checked += OnInstallationChecked;
 
         if (firstRun)
         {
@@ -239,6 +243,36 @@ public sealed class ShellController(
         }
     }
 
+    public async Task<InstallationResult> CheckInstallationAsync()
+    {
+        try
+        {
+            return new InstallationResult(await Task.Run(doctor.Inspect));
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "{Event} installation check crashed", TraceKind.InstallCheck);
+            return new InstallationResult(null, $"Couldn't check the installation: {ex.Message}");
+        }
+    }
+
+    public async Task<InstallationResult> RepairInstallationAsync()
+    {
+        // Repairs touch the sign-in task and the Tailscale service, like a switch does.
+        using var lease = coordinator.TryBeginMaintenance();
+        if (lease == null) return new InstallationResult(doctor.Last, "Wait for the current switch to finish.");
+        try
+        {
+            var repair = await Task.Run(() => doctor.RepairAsync(CancellationToken.None));
+            return new InstallationResult(repair.After, repair.Summary);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "{Event} installation repair crashed", TraceKind.InstallRepair);
+            return new InstallationResult(doctor.Last, $"Couldn't repair the installation: {ex.Message}");
+        }
+    }
+
     public void Navigate(AppPage page)
     {
         _viewModel?.ShowPage(page);
@@ -247,10 +281,13 @@ public sealed class ShellController(
 
     public void HideWindow() => _window?.Hide();
 
-    public void Quit()
+    public async void Quit()
     {
         if (_quitting) return;
         _quitting = true;
+        reconciler.Abort();
+        // Keep the dispatcher and host alive while an atomic step completes and recovery runs.
+        await coordinator.ShutdownAsync(Timeout.InfiniteTimeSpan);
         _shortcuts?.Dispose();
         _tray.Dispose();
         Application.Current.Shutdown();
@@ -267,6 +304,7 @@ public sealed class ShellController(
             case PipeCommand.SwitchMode when request.Mode is { } mode:
                 return await dispatcher.InvokeAsync(() =>
                 {
+                    if (_quitting) return new PipeResponse(false, "Tunnel Switch is shutting down.");
                     if (coordinator.IsBusy) return new PipeResponse(false, "Another switch is in progress.");
                     if (mode == VpnMode.Tailscale && !settings.Current.Tailscale.ExitNode.IsConfigured)
                         return new PipeResponse(false, "Pick an exit node in Settings first.");
@@ -306,7 +344,23 @@ public sealed class ShellController(
         _shortcuts?.Dispose();
         coordinator.Completed -= OnSwitchCompleted;
         store.Changed -= OnStoreChanged;
+        doctor.Checked -= OnInstallationChecked;
         _tray.Dispose();
+    }
+
+    // Tell the user once per session; Settings shows the details and the Fix button.
+    private void OnInstallationChecked(object? sender, InstallReport report)
+    {
+        if (!report.NeedsRepair || settings.Current.Ui.Notifications == NotificationLevel.Off) return;
+        Application.Current.Dispatcher.BeginInvoke(() =>
+        {
+            var settingsOpen = _window is { IsVisible: true } && _viewModel?.CurrentPage == AppPage.Settings;
+            if (settingsOpen || Interlocked.Exchange(ref _installNoticeShown, 1) != 0) return;
+            var count = report.Fixable.Count;
+            _tray.Notify("Tunnel Switch setup needs attention",
+                $"Found {(count == 1 ? "1 problem" : $"{count} problems")} left by an earlier install. Open Settings → Installation to fix {(count == 1 ? "it" : "them")}.",
+                true);
+        });
     }
 
     private void ApplyShortcuts(bool enabled)
@@ -453,7 +507,7 @@ public sealed class ShellController(
 
     private void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (_quitting)
+        if (_quitting && !coordinator.IsBusy)
         {
             return;
         }
@@ -476,8 +530,8 @@ public sealed class ShellController(
             SwitchOutcome.Succeeded => ($"Switched to {target}", result.Verified
                 ? $"Public IP {store.Current.System?.PublicIp?.Address ?? "checked"}."
                 : settings.Current.Switching.VerifyPublicIp ? "The public IP check failed." : "Public IP checks are off.", false),
-            SwitchOutcome.ReturnedToPrevious => ($"Couldn't switch to {target}", $"{result.Reason} Went back to {ModeText.Name(result.Final)}.", true),
-            SwitchOutcome.Failed or SwitchOutcome.Rejected => ($"Couldn't switch to {target}", result.Reason ?? "The switch failed.", true),
+            SwitchOutcome.ReturnedToPrevious => ($"Couldn't switch to {target}", $"{result.Reason} Went back to {result.FinalName}.", true),
+            SwitchOutcome.Failed or SwitchOutcome.Rejected => ($"Couldn't switch to {target}", $"Connection: {result.FinalName}. {result.Reason}", true),
             _ => (null, null, false),
         };
 

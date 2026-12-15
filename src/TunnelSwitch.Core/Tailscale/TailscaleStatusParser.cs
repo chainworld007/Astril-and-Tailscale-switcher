@@ -107,16 +107,12 @@ public static class TailscaleStatusParser
 
 public static class ExitNodeResolver
 {
-    /// <summary>Finds the configured exit node by stable node ID, falling back to its name.</summary>
+    /// <summary>Use a name only for an initial selection. A replacement device needs explicit approval.</summary>
     public static TailscalePeer? Resolve(TailscaleStatus status, ExitNodeSetting setting)
     {
         if (setting.Id.Length > 0)
         {
-            var byId = status.Peers.FirstOrDefault(p => p.Id == setting.Id);
-            if (byId is not null)
-            {
-                return byId;
-            }
+            return status.Peers.FirstOrDefault(p => p.Id == setting.Id);
         }
 
         if (setting.Name.Length == 0)
@@ -134,12 +130,12 @@ public static class ExitNodeResolver
 
     public static bool IsActive(TailscaleStatus status, ExitNodeSetting setting)
     {
-        if (status.ExitNode is not { } active)
+        if (status.ExitNode is not { Id.Length: > 0 } active)
         {
             return false;
         }
 
-        return (setting.Id.Length > 0 && active.Id == setting.Id) || Resolve(status, setting)?.Id == active.Id;
+        return setting.Id.Length > 0 ? active.Id == setting.Id : Resolve(status, setting)?.Id == active.Id;
     }
 
     public static ExitNodeSetting ToSetting(TailscalePeer peer) => new()

@@ -14,7 +14,7 @@ public sealed class TailscaleService(IStateFile stateFile, ILogger<TailscaleServ
 
     private readonly ILogger _logger = (ILogger?)logger ?? NullLogger.Instance;
 
-    private static string SuppressedShortcut => Path.Combine(KnownPaths.SuppressedDirectory, "Tailscale.lnk");
+    private static string SuppressedShortcut => KnownPaths.SuppressedTailscaleShortcut;
 
     public Task<TailscaleServiceInfo> QueryAsync(CancellationToken ct) => Task.Run(() =>
     {

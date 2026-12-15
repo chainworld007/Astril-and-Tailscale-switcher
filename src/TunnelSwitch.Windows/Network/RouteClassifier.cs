@@ -74,6 +74,17 @@ public static class RouteClassifier
             _ => EgressKind.Split,
         };
 
+        // Host routes to the test addresses alone don't establish full IPv4 coverage.
+        if (egress is EgressKind.Astrill or EgressKind.Tailscale)
+        {
+            var tunnel = bestInterfaces.First(b => b.Interface != null && ToEgress(b.Interface.Kind) == egress).Interface!;
+            if (!tunnel.Up || bestInterfaces.Any(b => b.Interface != null && b.Interface.Index != tunnel.Index)
+                || !CoversBothHalves(routes, tunnel.Index))
+            {
+                egress = EgressKind.Split;
+            }
+        }
+
         var hasPhysicalDefault = routes.Any(r =>
             r.PrefixLength == 0
             && r.Destination == "0.0.0.0"
@@ -86,5 +97,18 @@ public static class RouteClassifier
             : targets.First(t => t.Kind == egress).InterfaceName;
 
         return new RouteState(egress, hasPhysicalDefault, interfaceName, targets);
+    }
+
+    private static bool CoversBothHalves(IReadOnlyList<RouteEntry> routes, uint index)
+    {
+        var full = routes.Any(r => r.InterfaceIndex == index && r.PrefixLength == 0 && r.Destination == "0.0.0.0");
+        return Covers("0.0.0.0") && Covers("128.0.0.0");
+
+        bool Covers(string network)
+        {
+            // A /1 on another interface takes precedence over the tunnel's /0.
+            var halves = routes.Where(r => r.PrefixLength == 1 && r.Destination == network);
+            return halves.Any(r => r.InterfaceIndex == index) || (full && !halves.Any());
+        }
     }
 }

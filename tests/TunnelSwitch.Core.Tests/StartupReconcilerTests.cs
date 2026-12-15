@@ -46,6 +46,28 @@ public class StartupReconcilerTests
         new SystemProbe(h.System.Ports, h.PublicIp, TimeProvider.System),
         h.Coordinator, h.Store, h.Settings, h.StateFile, network, TimeProvider.System, Fast);
 
+    private sealed class UnavailableProbe : ISystemProbe
+    {
+        public Task<SystemSnapshot> CaptureAsync(CancellationToken ct) =>
+            throw new InvalidOperationException("Connection data unavailable");
+    }
+
+    [Fact]
+    public async Task First_start_waits_for_a_choice_when_the_probe_throws()
+    {
+        using var h = new Harness();
+        h.StateFile.Update(_ => new PersistedState());
+        var reconciler = new StartupReconciler(new UnavailableProbe(), h.Coordinator, h.Store, h.Settings,
+            h.StateFile, new FakeNetwork(), TimeProvider.System, Fast);
+
+        var result = await reconciler.RunAsync(Ct);
+
+        Assert.Null(result);
+        Assert.IsType<AwaitingModeChoiceState>(h.Store.Current.State);
+        Assert.Null(h.StateFile.Current.ModeSince);
+        Assert.Empty(h.System.Calls);
+    }
+
     [Fact]
     public async Task First_start_adopts_the_running_mode_instead_of_switching_away_from_it()
     {
@@ -60,6 +82,71 @@ public class StartupReconcilerTests
         Assert.Equal(VpnMode.Astrill, h.StateFile.Current.DesiredMode);
         Assert.NotNull(h.StateFile.Current.ModeSince);
         Assert.Equal(VpnMode.Astrill, h.Store.Current.Desired);
+    }
+
+    [Fact]
+    public async Task First_start_does_not_disconnect_on_ambiguous_incomplete_or_offline_detection()
+    {
+        var incomplete = new FakeSystem().InAstrillMode();
+        incomplete.FailingOperations.Add("adapter.probe");
+        var mixed = new FakeSystem().InAstrillMode();
+        mixed.EgressOverride = EgressKind.Split;
+        foreach (var system in new[] { incomplete, mixed, new FakeSystem { PhysicalRoute = false } })
+        {
+            using var h = new Harness(system: system);
+            h.StateFile.Update(_ => new PersistedState());
+            var states = new List<AppState>();
+            h.Store.Changed += (_, value) => states.Add(value.State);
+
+            var result = await Create(h, new FakeNetwork()).RunAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+            Assert.Null(result);
+            Assert.IsType<AwaitingModeChoiceState>(h.Store.Current.State);
+            Assert.DoesNotContain(states, state => state is CountdownState or SwitchingState);
+            Assert.Null(h.StateFile.Current.ModeSince);
+            Assert.Null(h.StateFile.Current.LastSwitch);
+            Assert.All(system.Calls, op => Assert.Contains(op, new[] { "svc.query", "routes.probe", "astrill.probe", "adapter.probe" }));
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Tailscale_restore_only_skips_the_selected_online_exit_node(bool matches)
+    {
+        var system = new FakeSystem().InTailscaleMode();
+        if (!matches)
+        {
+            system.Peers[1] = system.Peers[1] with { ExitNodeOption = true, Online = true };
+            system.ExitNodeId = system.Peers[1].Id;
+        }
+        using var h = new Harness(VpnMode.Tailscale, system: system);
+
+        var result = await Create(h, new FakeNetwork()).RunAsync(Ct);
+
+        if (matches) Assert.Null(result);
+        else Assert.Equal(SwitchOutcome.Succeeded, result?.Outcome);
+        Assert.Equal(system.Peers[0].Id, system.ExitNodeId);
+        Assert.Equal(matches ? 0 : 1, system.Calls.Count(op => op.StartsWith("ts.exit-node.")));
+    }
+
+    [Fact]
+    public async Task Offline_exit_node_with_tunnel_routes_does_not_skip_restore()
+    {
+        var system = new FakeSystem().InTailscaleMode();
+        system.ExitNodeOnline = false;
+        system.EgressOverride = EgressKind.Tailscale;
+        system.BeforeOperation = op =>
+        {
+            if (op == "ts.exit-node.100.101.102.103") system.ExitNodeOnline = true;
+            return Task.CompletedTask;
+        };
+        using var h = new Harness(VpnMode.Tailscale, system: system);
+
+        var result = await Create(h, new FakeNetwork()).RunAsync(Ct);
+
+        Assert.Equal(SwitchOutcome.Succeeded, result?.Outcome);
+        Assert.True(system.ExitNodeOnline);
     }
 
     [Fact]

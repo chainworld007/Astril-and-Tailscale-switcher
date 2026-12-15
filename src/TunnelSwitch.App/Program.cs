@@ -24,7 +24,7 @@ public static class Program
             .Run();
         var options = CommandLineOptions.Parse(args);
         if (options.Help || options.Error is not null || options.Console || options.UninstallCleanup
-            || options.Status || options.Probe || options.Mode.HasValue)
+            || options.CheckInstall || options.Status || options.Probe || options.Mode.HasValue)
         {
             return ConsoleRunner.Run(options);
         }

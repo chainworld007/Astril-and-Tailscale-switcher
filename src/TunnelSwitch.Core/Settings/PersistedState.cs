@@ -16,6 +16,16 @@ public sealed record PersistedState
     /// </summary>
     public IReadOnlyList<ExitNodeSetting> KnownExitNodes { get; init; } = [];
 
+    internal PersistedState Normalize() => this with
+    {
+        DesiredMode = Enum.IsDefined(DesiredMode) ? DesiredMode : VpnMode.Direct,
+        ModeSince = Enum.IsDefined(DesiredMode) ? ModeSince : null,
+        Backup = Backup ?? new(),
+        LastIpByMode = LastIpByMode ?? new Dictionary<VpnMode, PublicIpInfo>(),
+        KnownExitNodes = (KnownExitNodes ?? []).OfType<ExitNodeSetting>()
+            .Select(node => node.Normalize()).Where(node => node.IsConfigured).ToArray(),
+    };
+
     public PersistedState WithIp(VpnMode mode, PublicIpInfo ip) =>
         this with { LastIpByMode = new Dictionary<VpnMode, PublicIpInfo>(LastIpByMode) { [mode] = ip } };
 }

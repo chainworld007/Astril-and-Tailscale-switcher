@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Ipc;
 using TunnelSwitch.Core.Monitoring;
 using TunnelSwitch.Core.Ports;
@@ -11,13 +12,17 @@ using TunnelSwitch.Windows.Startup;
 
 namespace TunnelSwitch.App.Hosting;
 
-/// <summary>Takes over VPN autostart, then restores the chosen mode once a network is up.</summary>
+/// <summary>
+/// Takes over VPN autostart, checks for setup left by earlier versions, then restores the chosen mode
+/// once a network is up.
+/// </summary>
 public sealed class StartupService(
     CommandLineOptions options,
     SwitchCoordinator coordinator,
     StartupReconciler reconciler,
     IStartupOwnership ownership,
     ScheduledTaskManager tasks,
+    InstallationDoctor doctor,
     ISettingsStore settings,
     StateStore store,
     ILogger<StartupService> logger) : BackgroundService
@@ -28,7 +33,7 @@ public sealed class StartupService(
         var restore = options.Background && !options.FirstRun && settings.Current.Startup.LaunchAtLogin;
         logger.LogInformation("{Event} restore={Restore}, initial setup={InitialSetup}, desired={Desired}, policy={RestoreMode}",
             TraceKind.Startup, restore, store.Current.ModeSince == null, store.Current.Desired, settings.Current.Startup.RestoreMode);
-        if (restore)
+        if (restore && store.Current.ModeSince != null)
         {
             try
             {
@@ -39,6 +44,19 @@ public sealed class StartupService(
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogWarning(ex, "Couldn't take over VPN autostart");
+            }
+        }
+
+        // After the takeover above, so a VPN autostart it just removed isn't reported. First run has no task yet.
+        if (!options.FirstRun)
+        {
+            try
+            {
+                doctor.Inspect();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "{Event} installation check failed", TraceKind.InstallCheck);
             }
         }
 

@@ -3,6 +3,7 @@ using TunnelSwitch.Core.Classification;
 using TunnelSwitch.Core.Model;
 using TunnelSwitch.Core.Monitoring;
 using TunnelSwitch.Core.State;
+using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.Tests.Fakes;
 
 namespace TunnelSwitch.Core.Tests;
@@ -58,7 +59,8 @@ public class WatchdogTests
 
         var drift = Evaluate(watchdog, VpnMode.Astrill, Snapshots.Make(egress: EgressKind.Split));
 
-        Assert.Equal(new DriftIssue(DriftKind.Mixed, "Both VPNs look active", "Traffic leaves through more than one interface.", DriftAction.Fix),
+        Assert.Equal(new DriftIssue(DriftKind.Mixed, "Check your VPN routes",
+            "IPv4 routes are split or the tunnel doesn't cover both halves of IPv4.", DriftAction.Fix),
             drift);
     }
 
@@ -126,6 +128,23 @@ public class WatchdogTests
 
         Assert.Equal(new DriftIssue(DriftKind.ExitNodeOffline, "Exit node offline", "Your exit node stopped answering.",
             DriftAction.BackToAstrill, DriftAction.PickExitNode), drift);
+    }
+
+    [Fact]
+    public void Changed_online_exit_node_offers_reconnection_and_clears_when_restored()
+    {
+        var watchdog = new Watchdog(_time);
+        var snapshot = Snapshots.Make(service: ServiceRunState.Running, exitNode: true, egress: EgressKind.Tailscale);
+        var classification = ModeClassifier.Classify(snapshot);
+        var other = new ExitNodeSetting { Id = "another" };
+
+        var drift = watchdog.Evaluate(VpnMode.Tailscale, snapshot, classification, other);
+
+        Assert.Equal(new DriftIssue(DriftKind.ExitNodeChanged, "Exit node changed",
+            "Tailscale is using a different exit node. Reconnect to the selected device.",
+            DriftAction.Reconnect, DriftAction.PickExitNode), drift);
+        Assert.Null(watchdog.Evaluate(VpnMode.Tailscale, snapshot, classification, Harness.WithExitNode.Tailscale.ExitNode));
+        Assert.Null(watchdog.Evaluate(VpnMode.Tailscale, snapshot, classification, new ExitNodeSetting()));
     }
 
     [Fact]

@@ -14,7 +14,8 @@ namespace TunnelSwitch.Windows.Network;
 /// <summary>Reads the IPv4 route table and asks Windows which interface each test address would use.</summary>
 public sealed class RouteProbe(AstrillLocator locator, ISettingsStore settings) : IRouteProbe
 {
-    public static IReadOnlyList<string> Targets { get; } = ["1.1.1.1", "8.8.8.8", "9.9.9.9"];
+    // Sample both /1s. These are local route lookups, not packets sent to the targets.
+    public static IReadOnlyList<string> Targets { get; } = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "149.112.112.112", "208.67.222.222"];
 
     public Task<RouteState> ProbeAsync(CancellationToken ct) => Task.Run(Probe, ct);
 

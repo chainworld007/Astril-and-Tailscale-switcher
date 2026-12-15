@@ -52,6 +52,17 @@ public static class KeyCodeMap
             : throw new ArgumentException($"{key} has no virtual-key mapping.", nameof(key));
     }
 
+    /// <summary>The MOD_ALT, MOD_CONTROL, MOD_SHIFT and MOD_WIN flags that RegisterHotKey expects.</summary>
+    public static uint RegistrationModifiers(HotkeyModifiers modifiers)
+    {
+        var flags = 0u;
+        if (modifiers.HasFlag(HotkeyModifiers.Alt)) flags |= 0x0001;
+        if (modifiers.HasFlag(HotkeyModifiers.Control)) flags |= 0x0002;
+        if (modifiers.HasFlag(HotkeyModifiers.Shift)) flags |= 0x0004;
+        if (modifiers.HasFlag(HotkeyModifiers.Windows)) flags |= 0x0008;
+        return flags;
+    }
+
     /// <summary>Modifiers down, key down, key up, modifiers up in reverse order.</summary>
     public static IReadOnlyList<KeyStroke> BuildSequence(HotkeyGesture gesture)
     {

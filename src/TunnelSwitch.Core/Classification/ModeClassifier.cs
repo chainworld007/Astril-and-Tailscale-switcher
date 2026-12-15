@@ -6,6 +6,16 @@ public sealed record ModeClassification(EffectiveMode Mode, string Reason);
 
 public static class ModeClassifier
 {
+    // Classification also describes transitions. Only a settled connection can be adopted or reported as active.
+    public static VpnMode? ConfirmedMode(SystemSnapshot snapshot) => Classify(snapshot).Mode switch
+    {
+        EffectiveMode.Astrill when snapshot.Astrill.Phase == TunnelPhase.Connected => VpnMode.Astrill,
+        EffectiveMode.Tailscale when snapshot.Tailscale.ExitNode?.Online == true => VpnMode.Tailscale,
+        EffectiveMode.Direct when snapshot.Astrill.Phase == TunnelPhase.Disconnected
+            && snapshot.Route.Egress == EgressKind.Physical => VpnMode.Direct,
+        _ => null,
+    };
+
     public static ModeClassification Classify(SystemSnapshot snapshot)
     {
         if (!snapshot.IsComplete)
@@ -24,14 +34,14 @@ public static class ModeClassifier
             && tailscale.Backend == TailscaleBackend.Running
             && tailscale.ExitNode is not null;
 
+        if (egress == EgressKind.Split)
+        {
+            return new(EffectiveMode.Mixed, "IPv4 routes are split or the tunnel doesn't cover both halves of IPv4.");
+        }
+
         if (snapshot.Route.Targets.Any(t => t.Kind != egress))
         {
             return new(EffectiveMode.Mixed, "The route checks disagree or one of the addresses has no route.");
-        }
-
-        if (egress == EgressKind.Split)
-        {
-            return new(EffectiveMode.Mixed, "Traffic leaves through more than one interface.");
         }
 
         if (astrillOn && tailscaleService)

@@ -1,6 +1,8 @@
 using TunnelSwitch.Core.Classification;
 using TunnelSwitch.Core.Model;
+using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.State;
+using TunnelSwitch.Core.Tailscale;
 
 namespace TunnelSwitch.Core.Monitoring;
 
@@ -24,7 +26,10 @@ public sealed class Watchdog(TimeProvider time)
         NotifyDisturbance();
     }
 
-    public DriftIssue? Evaluate(VpnMode desired, SystemSnapshot snapshot, ModeClassification classification)
+    public DriftIssue? Evaluate(VpnMode desired, SystemSnapshot snapshot, ModeClassification classification) =>
+        Evaluate(desired, snapshot, classification, null);
+
+    public DriftIssue? Evaluate(VpnMode desired, SystemSnapshot snapshot, ModeClassification classification, ExitNodeSetting? configured)
     {
         var now = time.GetUtcNow();
         var route = snapshot.Route;
@@ -63,7 +68,7 @@ public sealed class Watchdog(TimeProvider time)
 
         if (classification.Mode == EffectiveMode.Mixed)
         {
-            return new DriftIssue(DriftKind.Mixed, "Both VPNs look active", classification.Reason, DriftAction.Fix);
+            return new DriftIssue(DriftKind.Mixed, "Check your VPN routes", classification.Reason, DriftAction.Fix);
         }
 
         if (desired == VpnMode.Astrill && _astrillDownSince is { } since && now - since >= AstrillDropDelay)
@@ -85,6 +90,11 @@ public sealed class Watchdog(TimeProvider time)
             {
                 return new DriftIssue(DriftKind.ExitNodeOffline, "Exit node offline",
                     "Your exit node stopped answering.", DriftAction.BackToAstrill, DriftAction.PickExitNode);
+            }
+
+            if (configured is { IsConfigured: true } && tailscale.Status is { } status && !ExitNodeResolver.IsActive(status, configured))
+            {
+                return DriftIssue.ExitNodeChanged;
             }
         }
 

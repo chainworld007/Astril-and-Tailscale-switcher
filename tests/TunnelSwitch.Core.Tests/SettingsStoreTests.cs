@@ -91,6 +91,67 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void Explicit_null_sections_restore_defaults_without_discarding_privacy_preferences()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(SettingsPath, """
+            {"startup":null,"astrill":null,"tailscale":null,"watchdog":null,"ui":null,
+             "switching":{"verifyPublicIp":false,"onFailure":88}}
+            """);
+        var expected = new AppSettings { Switching = new SwitchingSettings { VerifyPublicIp = false } };
+
+        Assert.Equal(expected, new SettingsStore(SettingsPath).Current);
+        Assert.Equal(expected, JsonFiles.Read<AppSettings>(SettingsPath));
+        Assert.True(File.Exists(SettingsPath));
+    }
+
+    [Fact]
+    public void Nested_nulls_and_undefined_enums_are_normalized_on_load()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(SettingsPath, """
+            {"startup":{"launchAtLogin":false,"restoreMode":87},
+             "astrill":{"hotkey":null,"detection":{"adapterName":" ","helperService":null,"openVpnProcess":"custom"}},
+             "tailscale":{"exitNode":{"id":null,"name":"  home  ","ip":null},"manageTrayApp":false},
+             "ui":{"theme":55,"globalShortcuts":true},"switching":null}
+            """);
+
+        var settings = new SettingsStore(SettingsPath).Current;
+
+        Assert.Equal(new AppSettings
+        {
+            Startup = new StartupSettings { LaunchAtLogin = false },
+            Astrill = new AstrillSettings { Detection = new AstrillDetection { OpenVpnProcess = "custom" } },
+            Tailscale = new TailscaleSettings { ExitNode = new ExitNodeSetting { Name = "home" }, ManageTrayApp = false },
+            Ui = new UiSettings { GlobalShortcuts = true },
+        }, settings);
+    }
+
+    [Fact]
+    public void Null_detection_and_node_are_safe_for_probes_and_switch_preconditions()
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(SettingsPath, """{"astrill":{"detection":null},"tailscale":{"exitNode":null}}""");
+        Assert.Equal(new AppSettings(), new SettingsStore(SettingsPath).Current);
+    }
+
+    [Fact]
+    public void Invalid_saved_mode_requires_initial_detection_and_preserves_startup_backup()
+    {
+        Directory.CreateDirectory(_dir);
+        var path = Path.Combine(_dir, "state.json");
+        File.WriteAllText(path, """
+            {"desiredMode":99,"modeSince":"2026-12-14T10:00:00Z","lastIpByMode":null,
+             "knownExitNodes":[null,{},{"id":"saved","name":null}],"backup":{"astrillRunValue":"original"}}
+            """);
+        var state = new StateFile(path).Current;
+        Assert.Null(state.ModeSince);
+        Assert.Empty(state.LastIpByMode);
+        Assert.Equal(new ExitNodeSetting { Id = "saved" }, Assert.Single(state.KnownExitNodes));
+        Assert.Equal("original", state.Backup.AstrillRunValue);
+    }
+
+    [Fact]
     public void Corrupt_file_is_moved_aside_and_defaults_are_used()
     {
         Directory.CreateDirectory(_dir);

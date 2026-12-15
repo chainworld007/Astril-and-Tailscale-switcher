@@ -13,6 +13,9 @@ public static class KnownPaths
 
     public static string SuppressedDirectory => Path.Combine(DataDirectory, "suppressed");
 
+    /// <summary>Where Tailscale's Startup shortcut waits while Tunnel Switch owns sign-in startup.</summary>
+    public static string SuppressedTailscaleShortcut => Path.Combine(SuppressedDirectory, "Tailscale.lnk");
+
     public static string TailscaleDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale");
 

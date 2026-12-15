@@ -16,6 +16,8 @@ public sealed record CommandLineOptions
           TunnelSwitch.exe --mode <mode> --console  Switch without the window (elevated terminal)
           TunnelSwitch.exe --gallery [--state <name>] [--export <dir>]
                                                     Show every UI state from design data (unelevated, read-only)
+          TunnelSwitch.exe --check-install [--fix]  Find setup left by earlier versions (elevated terminal).
+                                                    --fix repairs it; quit the tray app first
           TunnelSwitch.exe --uninstall-cleanup      Remove the logon task and give Astrill and Tailscale their autostart back
         """;
 
@@ -30,6 +32,8 @@ public sealed record CommandLineOptions
     public bool FirstRun { get; init; }
     public bool Background { get; init; }
     public bool UninstallCleanup { get; init; }
+    public bool CheckInstall { get; init; }
+    public bool Fix { get; init; }
     public bool Help { get; init; }
     public VpnMode? Mode { get; init; }
     public string? Error { get; init; }
@@ -57,6 +61,8 @@ public sealed record CommandLineOptions
                 "--first-run" => options with { FirstRun = true },
                 "--background" => options with { Background = true },
                 "--uninstall-cleanup" => options with { UninstallCleanup = true },
+                "--check-install" => options with { CheckInstall = true },
+                "--fix" => options with { Fix = true },
                 "--help" or "-h" or "/?" => options with { Help = true },
                 "--mode" when options.Mode is null => ParseMode(options, Next()),
                 _ => options with { Error = $"Unknown option {args[i]}." },
@@ -78,8 +84,13 @@ public sealed record CommandLineOptions
             return options with { Error = "--gallery can't be combined with --probe or --mode." };
         }
 
+        if (options.Fix && !options.CheckInstall)
+        {
+            return options with { Error = "--fix requires --check-install." };
+        }
+
         var actions = new[] { options.Gallery, options.Probe, options.Status, options.UninstallCleanup,
-            options.Mode.HasValue, options.Background, options.FirstRun };
+            options.Mode.HasValue, options.Background, options.FirstRun, options.CheckInstall };
         if (actions.Count(a => a) > 1 || (options.Console && (options.Gallery || options.Background || options.FirstRun)))
         {
             return options with { Error = "Choose one action at a time." };

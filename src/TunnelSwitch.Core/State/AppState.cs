@@ -7,6 +7,8 @@ public abstract record AppState;
 
 public sealed record IdleState(VpnMode Mode, bool Verified) : AppState;
 
+public sealed record AwaitingModeChoiceState : AppState;
+
 public sealed record WaitingForNetworkState(VpnMode Desired) : AppState;
 
 /// <summary>Startup restore is about to run; the user can still choose to stay direct.</summary>
@@ -67,6 +69,7 @@ public enum DriftKind
     AstrillDropped,
     ExitNodeOffline,
     Mixed,
+    ExitNodeChanged,
 }
 
 public enum DriftAction
@@ -83,7 +86,12 @@ public sealed record DriftIssue(
     string Title,
     string Message,
     DriftAction? PrimaryAction,
-    DriftAction? SecondaryAction = null);
+    DriftAction? SecondaryAction = null)
+{
+    public static DriftIssue ExitNodeChanged { get; } = new(DriftKind.ExitNodeChanged, "Exit node changed",
+        "Tailscale is using a different exit node. Reconnect to the selected device.",
+        DriftAction.Reconnect, DriftAction.PickExitNode);
+}
 
 public sealed record AppSnapshot(
     AppState State,

@@ -17,7 +17,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
         {
             VpnMode.Astrill => new SwitchPlan(target,
             [
-                TurnOffTailscale(),
+                TurnOffTailscale(settings),
                 PrepareAstrillAdapter(settings),
                 ConnectAstrill(),
                 Verify(target, settings, onPublicIp),
@@ -31,7 +31,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
             ]),
             _ => new SwitchPlan(VpnMode.Direct,
             [
-                TurnOffTailscale(),
+                TurnOffTailscale(settings),
                 TurnOffAstrill(settings),
                 Verify(VpnMode.Direct, settings, onPublicIp),
             ]),
@@ -39,7 +39,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
 
     private TimeSpan T(double seconds) => timings.Seconds(seconds);
 
-    private SwitchStage TurnOffTailscale()
+    private SwitchStage TurnOffTailscale(AppSettings settings)
     {
         var service = ports.TailscaleService;
         var client = ports.Tailscale;
@@ -61,8 +61,8 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
             return !info.Installed || (info.StartType == ServiceStartType.Disabled && !info.StartupShortcutPresent);
         }
 
-        return new SwitchStage("Turn off Tailscale",
-        [
+        var steps = new List<ISwitchStep>
+        {
             new DelegateStep("Clear exit node", T(10),
                 verify: async ct => StepCheck.From(await ExitNodeCleared(ct), "The exit node is still set."),
                 apply: ct => client.SetExitNodeAsync(null, false, ct),
@@ -73,11 +73,16 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
                 apply: client.DownAsync,
                 isSatisfied: Disconnected,
                 severity: StepSeverity.BestEffort),
-            new DelegateStep("Close Tailscale app", T(10),
+        };
+        if (settings.Tailscale.ManageTrayApp)
+        {
+            steps.Add(new DelegateStep("Close Tailscale app", T(10),
                 verify: _ => Task.FromResult(StepCheck.From(!client.IsTrayAppRunning(), "tailscale-ipn.exe is still running.")),
                 apply: client.CloseTrayAppAsync,
                 isSatisfied: _ => Task.FromResult(!client.IsTrayAppRunning()),
-                severity: StepSeverity.BestEffort),
+                severity: StepSeverity.BestEffort));
+        }
+        steps.AddRange([
             new DelegateStep("Stop Tailscale service", T(30),
                 verify: async ct => StepCheck.From(await ServiceStopped(ct), "The Tailscale service is still running."),
                 apply: service.StopAsync,
@@ -91,6 +96,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
                 },
                 isSatisfied: AutostartBlocked),
         ]);
+        return new SwitchStage("Turn off Tailscale", steps);
     }
 
     private SwitchStage PrepareAstrillAdapter(AppSettings settings)
@@ -305,7 +311,7 @@ public sealed class PlanBuilder(SwitchPorts ports, SwitchTimings timings, ILogge
                     var ok = route.Egress == expected
                         || (target == VpnMode.Direct && route.Egress == EgressKind.None);
                     return StepCheck.From(ok, route.Egress == EgressKind.Split
-                        ? "Test addresses route through different interfaces."
+                        ? "IPv4 routes are split or the tunnel doesn't cover both halves of IPv4."
                         : $"Traffic leaves through {ModeText.Name(route.Egress)}, not {ModeText.Name(expected)}.");
                 }),
         };

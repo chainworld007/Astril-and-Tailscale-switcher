@@ -7,6 +7,7 @@ using TunnelSwitch.Core.Probing;
 using TunnelSwitch.Core.Settings;
 using TunnelSwitch.Core.State;
 using TunnelSwitch.Core.Switching;
+using TunnelSwitch.Core.Tailscale;
 
 namespace TunnelSwitch.Core.Monitoring;
 
@@ -50,6 +51,37 @@ public sealed class StartupReconciler(
     public async Task<SwitchResult?> RunAsync(CancellationToken ct)
     {
         if (_abort.Task.IsCompleted) return null;
+        if (stateFile.Current.ModeSince is null)
+        {
+            // Initial detection must never fall through to a restore, even with a missing or corrupt state file.
+            SystemSnapshot first;
+            try
+            {
+                first = await probe.CaptureAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Initial connection probe failed");
+                if (!_abort.Task.IsCompleted) store.SetState(new AwaitingModeChoiceState());
+                return null;
+            }
+            if (_abort.Task.IsCompleted) return null;
+            store.SetSystem(first);
+            if (ModeClassifier.ConfirmedMode(first) is not { } adopted)
+            {
+                _logger.LogWarning("Initial connection is uncertain. Waiting for an explicit mode selection");
+                store.SetState(new AwaitingModeChoiceState());
+                return null;
+            }
+
+            var now = time.GetUtcNow();
+            _logger.LogInformation("First start: adopting the current mode {Mode} instead of switching", adopted);
+            stateFile.Update(s => s with { DesiredMode = adopted, ModeSince = now });
+            store.SetDesired(adopted, now);
+            store.SetState(new IdleState(adopted, false));
+            return null;
+        }
+
         var target = ResolveTarget();
         store.SetDesired(target, stateFile.Current.ModeSince ?? time.GetUtcNow());
 
@@ -67,25 +99,9 @@ public sealed class StartupReconciler(
             return await coordinator.SwitchAsync(VpnMode.Direct, SwitchOrigin.Startup, ct).ConfigureAwait(false);
         }
 
-        var effective = ModeClassifier.Classify(snapshot!);
-        if (stateFile.Current is { ModeSince: null, LastSwitch: null }
-            && effective.Mode is EffectiveMode.Astrill or EffectiveMode.Tailscale or EffectiveMode.Direct)
-        {
-            var adopted = effective.Mode switch
-            {
-                EffectiveMode.Astrill => VpnMode.Astrill,
-                EffectiveMode.Tailscale => VpnMode.Tailscale,
-                _ => VpnMode.Direct,
-            };
-            var now = time.GetUtcNow();
-            _logger.LogInformation("First start: adopting the current mode {Mode} instead of switching", adopted);
-            stateFile.Update(s => s with { DesiredMode = adopted, ModeSince = now });
-            store.SetDesired(adopted, now);
-            store.SetState(new IdleState(adopted, false));
-            return null;
-        }
-
-        if (effective.Mode == ModeText.ToEffective(target))
+        if (snapshot != null && ModeClassifier.ConfirmedMode(snapshot) == target &&
+            (target != VpnMode.Tailscale || (snapshot.Tailscale.Status is { } status &&
+                ExitNodeResolver.IsActive(status, settings.Current.Tailscale.ExitNode))))
         {
             _logger.LogInformation("Already on {Target} at startup", target);
             store.SetState(new IdleState(target, false));

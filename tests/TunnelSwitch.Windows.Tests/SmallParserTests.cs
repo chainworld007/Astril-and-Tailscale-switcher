@@ -66,6 +66,31 @@ public class ScheduledTaskTests
     }
 
     [Fact]
+    public void GrantExecute_does_not_duplicate_the_ace_in_the_hex_form_windows_returns()
+    {
+        var stored = $"O:BAG:SYD:AI(A;;0x1200a9;;;{Sid})(A;;FA;;;BA)(A;;FA;;;SY)";
+
+        Assert.Equal(stored, ScheduledTaskManager.GrantExecute(stored, Sid));
+    }
+
+    [Theory]
+    [InlineData("O:BAG:SYD:(A;;FRFX;;;{0})(A;;FA;;;BA)", true)]
+    [InlineData("O:BAG:SYD:AI(A;;0x1200a9;;;{0})(A;;FA;;;BA)", true)]
+    [InlineData("O:BAG:SYD:(A;;FA;;;{0})", true)]
+    [InlineData("O:BAG:SYD:(A;;GA;;;{0})", true)]
+    [InlineData("O:BAG:SYD:(A;;GRGX;;;{0})", true)]
+    [InlineData("O:BAG:SYD:(A;;FR;;;{0})", false)]
+    [InlineData("O:BAG:SYD:(A;;FA;;;BA)(A;;FA;;;SY)", false)]
+    [InlineData("O:BAG:SYD:(D;;FX;;;{0})(A;;FRFX;;;{0})", false)]
+    [InlineData("O:BAG:SYD:(A;IO;FRFX;;;{0})", false)]
+    [InlineData("O:BAG:SY", false)]
+    [InlineData("not an SDDL string", false)]
+    public void HasRunAccess_requires_an_explicit_read_and_execute_grant(string format, bool expected)
+    {
+        Assert.Equal(expected, ScheduledTaskManager.HasRunAccess(string.Format(format, Sid), Sid));
+    }
+
+    [Fact]
     public void GrantExecute_creates_a_dacl_when_there_is_none()
     {
         Assert.Equal($"O:BAG:SYD:(A;;FRFX;;;{Sid})", ScheduledTaskManager.GrantExecute("O:BAG:SY", Sid));

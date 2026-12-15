@@ -59,6 +59,12 @@ public class PlanBuilderTests
         Assert.Equal(["Disconnect Astrill"], plan.Stages[0].Steps.Select(s => s.Title));
         Assert.DoesNotContain(plan.Stages[1].Steps, s => s.Title == "Start Tailscale app");
         Assert.DoesNotContain(plan.Stages[3].Steps, s => s.Title == "Check public IP");
+        foreach (var target in new[] { VpnMode.Direct, VpnMode.Astrill })
+        {
+            var shutdown = Builder.Build(target, settings).Stages[0];
+            Assert.Equal(["Clear exit node", "Disconnect Tailscale", "Stop Tailscale service", "Keep Tailscale from starting"],
+                shutdown.Steps.Select(s => s.Title));
+        }
     }
 
     [Fact]

@@ -267,9 +267,19 @@ public class CommandLineTests
     [InlineData(new[] { "--probe", "--mode", "astrill" }, "Use either --probe or --mode, not both.")]
     [InlineData(new[] { "--gallery", "--probe" }, "--gallery can't be combined with --probe or --mode.")]
     [InlineData(new[] { "--evil" }, "Unknown option --evil.")]
+    [InlineData(new[] { "--fix" }, "--fix requires --check-install.")]
+    [InlineData(new[] { "--check-install", "--probe" }, "Choose one action at a time.")]
+    [InlineData(new[] { "--check-install", "--uninstall-cleanup" }, "Choose one action at a time.")]
     public void Bad_arguments_report_why(string[] args, string error)
     {
         Assert.Equal(error, CommandLineOptions.Parse(args).Error);
+    }
+
+    [Fact]
+    public void Installation_check_is_read_only_unless_fix_is_added()
+    {
+        Assert.Equal(new CommandLineOptions { CheckInstall = true }, CommandLineOptions.Parse(["--check-install"]));
+        Assert.Equal(new CommandLineOptions { CheckInstall = true, Fix = true }, CommandLineOptions.Parse(["--check-install", "--fix"]));
     }
 
     [Fact]

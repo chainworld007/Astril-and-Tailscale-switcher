@@ -83,11 +83,14 @@ public class TailscaleStatusParserTests
     }
 
     [Fact]
-    public void Exit_node_falls_back_to_name_when_the_id_changed()
+    public void Same_name_replacement_requires_explicit_reselection()
     {
         var status = TailscaleStatusParser.Parse(Fixture("tailscale-status-exit-node.json"));
 
-        var peer = ExitNodeResolver.Resolve(status, new ExitNodeSetting { Id = "nGone", Name = "HOME-PC" });
+        var pinned = new ExitNodeSetting { Id = "nGone", Name = "HOME-PC" };
+        Assert.Null(ExitNodeResolver.Resolve(status, pinned));
+        Assert.False(ExitNodeResolver.IsActive(status, pinned));
+        var peer = ExitNodeResolver.Resolve(status, new ExitNodeSetting { Name = "HOME-PC" });
 
         Assert.Equal("nHomePc1CNTRL", peer?.Id);
         Assert.Equal("100.101.102.103", peer?.IPv4);

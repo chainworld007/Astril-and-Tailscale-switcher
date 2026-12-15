@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TunnelSwitch.App.Hosting;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Ipc;
 using TunnelSwitch.Windows.Ipc;
 using TunnelSwitch.Core.Classification;
@@ -75,6 +76,31 @@ public static class ConsoleRunner
         if (options.Probe)
         {
             return await ProbeAsync(options);
+        }
+
+        if (options.CheckInstall)
+        {
+            // Only an elevated process can read a sign-in task whose DACL leaves the user out.
+            if (!Elevation.IsElevated)
+            {
+                Out.Error.WriteLine("Run this command from an elevated terminal.");
+                return 3;
+            }
+
+            if (!options.Fix)
+            {
+                return CheckInstall();
+            }
+
+            using var instance = new Mutex(false, Program.InstanceName, out var created);
+            if (!created)
+            {
+                Out.Error.WriteLine("Tunnel Switch is running. Quit the tray app first, or use Settings → Installation → Fix problems.");
+                return 4;
+            }
+
+            DataFolder.EnsureSecured(KnownPaths.DataDirectory);
+            return await RepairInstallAsync();
         }
 
         if (options.UninstallCleanup || options.Mode.HasValue)
@@ -148,13 +174,66 @@ public static class ConsoleRunner
         Out.WriteLine($"Switching to {ModeText.Name(mode)}…");
         var result = await coordinator.SwitchAsync(mode, SwitchOrigin.Console);
         Out.WriteLine();
-        Out.WriteLine($"Result: {result.Outcome} → {ModeText.Name(result.Final)}{(result.Verified ? " (verified)" : "")}");
+        Out.WriteLine($"Result: {result.Outcome} → {result.FinalName}{(result.Verified ? " (verified)" : "")}");
         if (result.Reason is not null)
         {
             Out.WriteLine($"Reason: {result.Reason}");
         }
 
         return result.Succeeded ? 0 : 1;
+    }
+
+    private static int CheckInstall()
+    {
+        // Read-only: settings and state are loaded but never written, and a corrupt file isn't moved aside.
+        using var host = AppHost.CreateBuilder(new AppHostOptions(LogToFile: false, null, ReadOnlyFiles: true)).Build();
+        var report = host.Services.GetRequiredService<InstallationDoctor>().Inspect();
+        Out.Write(FormatInstallReport(report));
+        if (report.NeedsRepair)
+        {
+            Out.WriteLine("Run again with --fix to repair. Quit the tray app first.");
+        }
+
+        return report.NeedsRepair ? 1 : 0;
+    }
+
+    private static async Task<int> RepairInstallAsync()
+    {
+        using var host = AppHost.CreateBuilder(new AppHostOptions(LogToFile: true, null, ReadOnlyFiles: false)).Build();
+        AppHost.LogSession(host.Services.GetRequiredService<ILogger<InstallationDoctor>>(), console: true);
+        var repair = await host.Services.GetRequiredService<InstallationDoctor>().RepairAsync(CancellationToken.None);
+        Out.Write(FormatInstallReport(repair.Before));
+        Out.WriteLine();
+        Out.WriteLine(repair.Summary);
+        if (repair.After.Issues.Count > 0)
+        {
+            Out.WriteLine();
+            Out.WriteLine("Still present:");
+            Out.Write(FormatIssues(repair.After));
+        }
+
+        return repair.After.NeedsRepair ? 1 : 0;
+    }
+
+    public static string FormatInstallReport(InstallReport report)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(CultureInfo.InvariantCulture, $"Tunnel Switch installation check  {report.CheckedAt.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        text.AppendLine(report.Summary);
+        text.Append(FormatIssues(report));
+        return text.ToString();
+    }
+
+    private static string FormatIssues(InstallReport report)
+    {
+        var text = new StringBuilder();
+        foreach (var issue in report.Issues)
+        {
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {(issue.CanFix ? "✗" : "–")} {issue.Title}");
+            text.AppendLine(CultureInfo.InvariantCulture, $"    {issue.Detail}");
+        }
+
+        return text.ToString();
     }
 
     private static async Task<int> CleanupAsync()

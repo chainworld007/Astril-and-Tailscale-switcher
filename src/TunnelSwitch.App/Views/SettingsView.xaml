@@ -86,6 +86,28 @@
                 <ComboBox ItemsSource="{Binding Themes}" SelectedValue="{Binding Theme}" />
                 <TextBlock Text="Notifications" Style="{StaticResource SettingsLabel}" Margin="0,12,0,6" />
                 <ComboBox ItemsSource="{Binding NotificationLevels}" SelectedValue="{Binding Notifications}" Margin="0,0,0,8" />
+
+                <TextBlock Text="INSTALLATION" Style="{StaticResource Section}" />
+                <TextBlock Text="Finds setup left by earlier versions, such as a missing sign-in task or VPN autostart that came back."
+                           Style="{StaticResource SettingsLabel}" Margin="0,0,0,6" />
+                <TextBlock Text="{Binding InstallSummary}" Style="{StaticResource Text.Button}" TextWrapping="Wrap"
+                           Foreground="{DynamicResource Brush.TextPrimary}" Margin="0,0,0,6"
+                           AutomationProperties.LiveSetting="Polite" />
+                <ItemsControl ItemsSource="{Binding InstallIssues}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Margin="0,0,0,8">
+                                <TextBlock Text="{Binding Title}" Style="{StaticResource SettingsLabel}" Foreground="{DynamicResource Brush.TextPrimary}" />
+                                <TextBlock Text="{Binding Detail}" Style="{StaticResource SettingsHint}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <TextBlock Text="{Binding InstallMessage}" Style="{StaticResource SettingsHint}" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,8">
+                    <Button Style="{StaticResource TextButton}" Content="Check again" Command="{Binding CheckInstallationCommand}" />
+                    <Button Style="{StaticResource TextButton}" Content="Fix problems" Command="{Binding FixInstallationCommand}" Margin="8,0,0,0" />
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

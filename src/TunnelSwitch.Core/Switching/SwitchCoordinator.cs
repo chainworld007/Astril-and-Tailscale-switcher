@@ -33,18 +33,18 @@ public enum SwitchOutcome
 public sealed record SwitchResult(
     SwitchOutcome Outcome,
     VpnMode Target,
-    VpnMode Final,
+    VpnMode? Final,
     bool Verified,
     string? Reason = null,
     string? FailedStage = null)
 {
     public bool Succeeded => Outcome == SwitchOutcome.Succeeded;
+    public string FinalName => Final is { } mode ? ModeText.Name(mode) : "Unknown";
 }
 
 /// <summary>
-/// Runs one plan at a time and applies the failure policy: a stage 1 failure is reported as is,
-/// a later hard failure returns to the previous mode, and if that also fails the machine is left
-/// on Direct with a warning.
+/// Runs one plan at a time. Recovery uses the prior connection, while the result describes
+/// the observed final connection (null if it cannot be confirmed).
 /// </summary>
 public sealed class SwitchCoordinator : IDisposable
 {
@@ -103,7 +103,13 @@ public sealed class SwitchCoordinator : IDisposable
     public bool IsBusy => _gate.CurrentCount == 0;
 
     // Setup and sign-in changes touch the same resources as a switch.
-    public IDisposable? TryBeginMaintenance() => _gate.Wait(0) ? new Lease(_gate) : null;
+    public IDisposable? TryBeginMaintenance()
+    {
+        if (!_gate.Wait(0)) return null;
+        if (!_shutdown.IsCancellationRequested) return new Lease(_gate);
+        _gate.Release();
+        return null;
+    }
 
     private sealed class Lease(SemaphoreSlim gate) : IDisposable
     {
@@ -125,7 +131,14 @@ public sealed class SwitchCoordinator : IDisposable
         {
             _logger.LogWarning("{Event} rejected {Target} in {ElapsedMs:0.0} ms. Active switch={ActiveSwitchId}",
                 TraceKind.SwitchBusy, target, Elapsed(started), _active?.Id);
-            return new SwitchResult(SwitchOutcome.Busy, target, _store.Current.Desired, false, "Another switch is in progress.");
+            return new SwitchResult(SwitchOutcome.Busy, target, null, false, "Another switch is in progress.");
+        }
+
+        // Keep the lease through completion notifications so Quit cannot dispose their dependencies.
+        using var lease = new Lease(_gate);
+        if (_shutdown.IsCancellationRequested)
+        {
+            return new SwitchResult(SwitchOutcome.Rejected, target, null, false, "Tunnel Switch is shutting down.");
         }
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
@@ -138,24 +151,26 @@ public sealed class SwitchCoordinator : IDisposable
         }
         catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
-            result = new SwitchResult(SwitchOutcome.Cancelled, target, _store.Current.Desired, false, "Switch cancelled.");
+            var observed = await ObserveAsync().ConfigureAwait(false);
+            result = new SwitchResult(SwitchOutcome.Cancelled, target, ModeClassifier.ConfirmedMode(observed), false, "Switch cancelled.");
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "{Event} switch to {Target} could not finish", TraceKind.UnhandledError, target);
+            var observed = await ObserveAsync().ConfigureAwait(false);
             _store.SetState(new FailedState(target, "Switch", ex.Message, null, false));
-            result = new SwitchResult(SwitchOutcome.Failed, target, _store.Current.Desired, false, ex.Message);
+            result = new SwitchResult(SwitchOutcome.Failed, target, ModeClassifier.ConfirmedMode(observed), false, ex.Message);
         }
         finally
         {
             _active = null;
-            _gate.Release();
         }
 
         _logger.Log(result.Outcome is SwitchOutcome.Succeeded or SwitchOutcome.Cancelled ? LogLevel.Information : LogLevel.Warning,
             "{Event} {Target} via {Origin} in {ElapsedMs:0.0} ms. Outcome={Outcome}, final={Final}, " +
             "verified={Verified}, failed stage={FailedStage}, reason={Reason}",
-            TraceKind.SwitchFinished, target, origin, Elapsed(started), result.Outcome, result.Final, result.Verified,
+            TraceKind.SwitchFinished, target, origin, Elapsed(started), result.Outcome,
+            result.Final is { } final ? ModeText.ToEffective(final) : EffectiveMode.Unknown, result.Verified,
             result.FailedStage, result.Reason);
         Completed?.Invoke(this, result);
         return result;
@@ -219,8 +234,9 @@ public sealed class SwitchCoordinator : IDisposable
             _timings.PollInterval.TotalMilliseconds);
         if (rejection is not null)
         {
+            var observed = await ObserveAsync(TraceKind.BeforeSwitch).ConfigureAwait(false);
             _store.SetState(new FailedState(target, "Setup", rejection.Reason!, null, false));
-            return rejection with { Final = previous };
+            return rejection with { Final = ModeClassifier.ConfirmedMode(observed) };
         }
 
         // The stored preference can be stale after a reboot or a manual VPN change.
@@ -230,8 +246,9 @@ public sealed class SwitchCoordinator : IDisposable
         if (!before.IsComplete && target != VpnMode.Direct)
         {
             var problem = ModeClassifier.Classify(before).Reason;
+            _store.SetSystem(before);
             _store.SetState(new FailedState(target, "Check current connection", problem, null, false));
-            return new SwitchResult(SwitchOutcome.Rejected, target, previous, false, problem);
+            return new SwitchResult(SwitchOutcome.Rejected, target, null, false, problem);
         }
         previous = ModeClassifier.Classify(before).Mode switch
         {
@@ -278,12 +295,21 @@ public sealed class SwitchCoordinator : IDisposable
         }
 
         var reason = run.Reason ?? "The switch failed.";
-        if (run.FailedStageIndex == 0 || (previous == target && target != VpnMode.Tailscale))
+        // Stage one can fail after the exit node was cleared or the Astrill toggle succeeded.
+        // Do not disturb a working VPN or start another one when shutdown never took effect.
+        var lostPrevious = ModeClassifier.ConfirmedMode(before) switch
+        {
+            VpnMode.Astrill => run.After is { IsComplete: true, Astrill.Phase: TunnelPhase.Disconnected },
+            VpnMode.Tailscale => run.After is { IsComplete: true } after &&
+                (!after.Tailscale.ServiceActive || after.Tailscale.Backend == TailscaleBackend.Stopped || after.Tailscale.ExitNode == null),
+            _ => false,
+        };
+        if ((run.FailedStageIndex == 0 && !lostPrevious) || (previous == target && target != VpnMode.Tailscale))
         {
             _logger.LogWarning("{Event} no rollback. Initial stage={InitialStage}, same mode={SameMode}",
                 TraceKind.Recovery, run.FailedStageIndex == 0, previous == target);
             Fail(new FailedState(target, run.FailedStage!, reason, null, false), previous, target);
-            return new SwitchResult(SwitchOutcome.Failed, target, previous, false, reason, run.FailedStage);
+            return new SwitchResult(SwitchOutcome.Failed, target, run.Observed, false, reason, run.FailedStage);
         }
 
         if (settings.Switching.OnFailure == FailurePolicy.ReturnToPrevious &&
@@ -343,7 +369,7 @@ public sealed class SwitchCoordinator : IDisposable
         }
 
         Fail(new FailedState(target, failedStage ?? "", reason, null, true), previous, target);
-        return new SwitchResult(SwitchOutcome.Failed, target, previous, false, reason, failedStage);
+        return new SwitchResult(SwitchOutcome.Failed, target, direct.Observed, false, reason, failedStage);
     }
 
     private void Commit(VpnMode from, VpnMode mode, bool verified, string outcome)
@@ -375,12 +401,33 @@ public sealed class SwitchCoordinator : IDisposable
 
     private double Elapsed(long start) => Math.Round(_time.GetElapsedTime(start).TotalMilliseconds, 2);
 
+    private async Task<SystemSnapshot> ObserveAsync(TraceKind kind = TraceKind.AfterPlan)
+    {
+        var start = _time.GetTimestamp();
+        SystemSnapshot snapshot;
+        try
+        {
+            snapshot = await _probe.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{Event} could not capture the final connection", TraceKind.ProbeFailed);
+            snapshot = new SystemSnapshot(_time.GetUtcNow(), TailscaleState.Absent, AstrillState.Absent,
+                RouteState.Offline, null, ["connection"]);
+        }
+        _logger.LogSnapshot(kind, snapshot, Elapsed(start));
+        _store.SetSystem(snapshot);
+        return snapshot;
+    }
+
     private async Task<PlanRun> RunPlanAsync(VpnMode target, VpnMode from, AppSettings settings, PlanPurpose purpose, CancellationToken ct)
     {
         using var scope = _logger.BeginScope(new Dictionary<string, object> { ["Plan"] = purpose, ["Destination"] = target });
         var start = _time.GetTimestamp();
         _logger.LogInformation("{Event} {Plan} from {From} to {Destination}", TraceKind.PlanStarted, purpose, from, target);
         var result = await ExecutePlanAsync(target, from, settings, purpose != PlanPurpose.Forward, ct).ConfigureAwait(false);
+        if (!result.Succeeded && !result.Cancelled && result.After is null)
+            result = result with { After = await ObserveAsync().ConfigureAwait(false) };
         _logger.Log(result.Succeeded || result.Cancelled ? LogLevel.Information : LogLevel.Warning,
             "{Event} {Plan} to {Destination} in {ElapsedMs:0.0} ms. Succeeded={Succeeded}, cancelled={Cancelled}, " +
             "verified={Verified}, failed stage={FailedStage}, reason={Reason}",
@@ -463,17 +510,14 @@ public sealed class SwitchCoordinator : IDisposable
             EndStage(StageStatus.Done);
         }
 
-        var probeStart = _time.GetTimestamp();
-        var after = await _probe.CaptureAsync(CancellationToken.None).ConfigureAwait(false);
-        _logger.LogSnapshot(TraceKind.AfterPlan, after, Elapsed(probeStart));
-        _store.SetSystem(after);
+        var after = await ObserveAsync().ConfigureAwait(false);
         var observed = ModeClassifier.Classify(after);
         if (observed.Mode != ModeText.ToEffective(target)
             || (target == VpnMode.Astrill && after.Astrill.Phase != TunnelPhase.Connected)
             || (target == VpnMode.Tailscale && (after.Tailscale.Status is not { ExitNode.Online: true } status
                 || !ExitNodeResolver.IsActive(status, settings.Tailscale.ExitNode))))
         {
-            return PlanRun.Fail(plan.Stages.Count - 1, "Verify", $"Final VPN check failed. {observed.Reason}");
+            return PlanRun.Fail(plan.Stages.Count - 1, "Verify", $"Final VPN check failed. {observed.Reason}") with { After = after };
         }
         return ct.IsCancellationRequested ? PlanRun.Cancel(plan.Stages.Count - 1, "Verify") : PlanRun.Success(verified);
     }
@@ -616,6 +660,9 @@ public sealed class SwitchCoordinator : IDisposable
 
     private sealed record PlanRun(bool Succeeded, bool Cancelled, bool Verified, int FailedStageIndex, string? FailedStage, string? Reason)
     {
+        public SystemSnapshot? After { get; init; }
+        public VpnMode? Observed => After is null ? null : ModeClassifier.ConfirmedMode(After);
+
         public static PlanRun Success(bool verified) => new(true, false, verified, -1, null, null);
 
         public static PlanRun Fail(int stage, string title, string? reason) => new(false, false, false, stage, title, reason);

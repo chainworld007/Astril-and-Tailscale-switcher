@@ -71,7 +71,7 @@ public partial class MainViewModel : ObservableObject
     {
         if (page is AppPage.Settings or AppPage.FirstRun)
         {
-            SettingsPage.Load();
+            SettingsPage.Load(checkInstallation: page == AppPage.Settings);
         }
 
         CurrentPage = page;

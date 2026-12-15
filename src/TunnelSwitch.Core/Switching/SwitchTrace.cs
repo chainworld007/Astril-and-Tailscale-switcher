@@ -14,6 +14,7 @@ public enum TraceKind
     NetworkChanged, Suspended, Resumed, DriftChanged, PublicIpCheck, RouteChecked,
     ExitNodeChecked, HotkeyAttempt, Startup, SettingsChanged, Shutdown,
     StepError, ProbeFailed, SlowProbe, UnhandledError,
+    InstallCheck, InstallRepair,
 }
 
 internal enum PlanPurpose { Forward, Rollback, DirectFallback }

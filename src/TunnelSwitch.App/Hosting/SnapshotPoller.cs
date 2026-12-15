@@ -147,13 +147,14 @@ public sealed class SnapshotPoller(
     {
         var current = store.Current;
         if (coordinator.IsBusy || !settings.Current.Watchdog.Enabled
-            || current.State is SwitchingState or CountdownState or WaitingForNetworkState)
+            || current.State is SwitchingState or CountdownState or WaitingForNetworkState or AwaitingModeChoiceState)
         {
             store.SetDrift(null);
             return;
         }
 
-        var drift = watchdog.Evaluate(current.Desired, snapshot, current.Effective ?? Core.Classification.ModeClassifier.Classify(snapshot));
+        var drift = watchdog.Evaluate(current.Desired, snapshot, current.Effective ?? Core.Classification.ModeClassifier.Classify(snapshot),
+            settings.Current.Tailscale.ExitNode);
         if (current.Drift?.Kind != drift?.Kind)
             logger.LogInformation("{Event} previous={PreviousDrift}, current={Drift}, desired={Desired}",
                 TraceKind.DriftChanged, current.Drift?.Kind, drift?.Kind, current.Desired);

@@ -20,6 +20,38 @@ public class RouteClassifierTests
 
     private static readonly RouteEntry WiFiDefault = new("0.0.0.0", 0, WiFi.Index, 0);
 
+    [Fact]
+    public void Live_probes_sample_both_ipv4_halves()
+    {
+        var octets = RouteProbe.Targets.Select(t => System.Net.IPAddress.Parse(t).GetAddressBytes()[0]).ToArray();
+        Assert.Contains(octets, octet => octet < 128);
+        Assert.Contains(octets, octet => octet >= 128);
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0")]
+    [InlineData("128.0.0.0")]
+    public void A_single_half_default_cannot_verify_astrill_even_when_all_sample_routes_match(string network)
+    {
+        var state = RouteClassifier.Classify(
+            [("1.1.1.1", Astrill), ("208.67.222.222", Astrill)],
+            [WiFiDefault, new RouteEntry(network, 1, Astrill.Index, 0)], Interfaces);
+
+        Assert.Equal(EgressKind.Split, state.Egress);
+        Assert.Null(state.InterfaceName);
+    }
+
+    [Theory]
+    [InlineData(false, EgressKind.Tailscale)]
+    [InlineData(true, EgressKind.Split)]
+    public void Tunnel_default_must_not_be_overridden_by_another_half_default(bool overrideUpper, EgressKind expected)
+    {
+        var routes = new List<RouteEntry> { WiFiDefault, new("0.0.0.0", 0, Tailscale.Index, 0) };
+        if (overrideUpper) routes.Add(new("128.0.0.0", 1, WiFi.Index, 0));
+        var state = RouteClassifier.Classify([("1.1.1.1", Tailscale), ("208.67.222.222", Tailscale)], routes, Interfaces);
+        Assert.Equal(expected, state.Egress);
+    }
+
     [Theory]
     [InlineData("Astrill VPN", "Wintun Userspace Tunnel", false, InterfaceKind.Astrill)]
     [InlineData("Astrill VPN 2", "Wintun Userspace Tunnel #2", false, InterfaceKind.Astrill)]
@@ -74,7 +106,8 @@ public class RouteClassifierTests
     public void A_target_with_no_route_does_not_make_the_result_split()
     {
         var state = RouteClassifier.Classify(
-            [("1.1.1.1", Tailscale), ("8.8.8.8", null), ("9.9.9.9", Tailscale)], [WiFiDefault], Interfaces);
+            [("1.1.1.1", Tailscale), ("8.8.8.8", null), ("9.9.9.9", Tailscale)],
+            [WiFiDefault, new RouteEntry("0.0.0.0", 0, Tailscale.Index, 0)], Interfaces);
 
         Assert.Equal(EgressKind.Tailscale, state.Egress);
         Assert.Equal(EgressKind.None, state.Targets[1].Kind);

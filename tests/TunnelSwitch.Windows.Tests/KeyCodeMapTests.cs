@@ -63,4 +63,40 @@ public class KeyCodeMapTests
     {
         Assert.Throws<ArgumentException>(() => KeyCodeMap.Map("Banana"));
     }
+
+    [Theory]
+    [InlineData("Ctrl+Alt+Shift+A", 0x7u)]
+    [InlineData("Alt+F9", 0x1u)]
+    [InlineData("Ctrl+F9", 0x2u)]
+    [InlineData("Shift+F9", 0x4u)]
+    [InlineData("Win+F9", 0x8u)]
+    public void Registration_uses_windows_modifier_flags(string text, uint flags)
+    {
+        Assert.Equal(flags, KeyCodeMap.RegistrationModifiers(HotkeyGesture.Parse(text).Modifiers));
+    }
+
+    [Fact]
+    public void A_gesture_is_taken_only_while_registered()
+    {
+        var gesture = HotkeyGesture.Parse("Ctrl+Alt+Shift+F23");
+        Assert.False(HotkeyRegistration.IsTaken(gesture));
+
+        Assert.SkipWhen(RegisterHotKey(0, 0x7A11, 0x0007, 0x86) == 0, "This session can't register hotkeys.");
+        try
+        {
+            Assert.True(HotkeyRegistration.IsTaken(gesture));
+        }
+        finally
+        {
+            UnregisterHotKey(0, 0x7A11);
+        }
+
+        Assert.False(HotkeyRegistration.IsTaken(gesture));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int UnregisterHotKey(nint hwnd, int id);
 }

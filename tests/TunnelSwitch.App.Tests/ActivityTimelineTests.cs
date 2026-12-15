@@ -135,10 +135,12 @@ public class ActivityTimelineTests
 
         using var report = JsonDocument.Parse(Diagnostics.Serialize(store.Current, buffer.Timeline));
         var rows = report.RootElement.GetProperty("timeline").GetProperty("events").EnumerateArray().ToArray();
-        Assert.Equal(["SwitchRequested", "SwitchBusy", "SwitchRequested", "Preflight", "SwitchFinished"], rows.Select(Kind));
+        Assert.Equal(["SwitchRequested", "SwitchBusy", "SwitchRequested", "Preflight", "BeforeSwitch",
+            "RouteChecked", "RouteChecked", "RouteChecked", "RouteChecked", "RouteChecked", "SwitchFinished"], rows.Select(Kind));
         Assert.NotEqual(rows[0].GetProperty("switchId").GetGuid(), rows[2].GetProperty("switchId").GetGuid());
         Assert.False(rows[3].GetProperty("accepted").GetBoolean());
-        Assert.Equal("Rejected", rows[4].GetProperty("outcome").GetString());
+        Assert.Equal("Rejected", rows[^1].GetProperty("outcome").GetString());
+        Assert.Equal("Direct", rows[^1].GetProperty("final").GetString());
     }
 
     [Fact]

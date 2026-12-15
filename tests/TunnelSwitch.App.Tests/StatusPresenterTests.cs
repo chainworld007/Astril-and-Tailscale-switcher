@@ -19,7 +19,7 @@ public class StatusPresenterTests
     {
         var view = Present("astrill-on");
 
-        Assert.Equal(new StatusView("All traffic goes through Astrill", StatusTone.Astrill, "203.0.113.24", "Japan", "Verified", true,
+        Assert.Equal(new StatusView("IPv4 routes use Astrill", StatusTone.Astrill, "203.0.113.24", "Japan", "Verified", true,
             "WireGuard · connected 01:12:45"), view.Status);
         Assert.Equal(TileState.On, view.Astrill.State);
         Assert.Equal("Astrill, on", view.Astrill.AutomationName);
@@ -38,7 +38,7 @@ public class StatusPresenterTests
         [
             new ActivityRow(ActivityIcon.Ok, "Tunnel", "WireGuard running"),
             new ActivityRow(ActivityIcon.Ok, "Adapter", "Astrill VPN up"),
-            new ActivityRow(ActivityIcon.Ok, "Route", "all traffic through Astrill"),
+            new ActivityRow(ActivityIcon.Ok, "Route", "IPv4 through Astrill"),
             new ActivityRow(ActivityIcon.Ok, "Tailscale service", "stopped"),
         ], view.Activity);
     }
@@ -48,9 +48,32 @@ public class StatusPresenterTests
     {
         var view = Present("tailscale-on");
 
-        Assert.Equal("All traffic goes through Tailscale", view.Status.Headline);
+        Assert.Equal("IPv4 routes use Tailscale", view.Status.Headline);
         Assert.Equal("Exit node home-pc · connected 00:03:10", view.Status.Meta);
         Assert.Equal(TileState.On, view.Tailscale.State);
+    }
+
+    [Fact]
+    public void Changed_exit_node_is_not_verified_even_before_watchdog_notification()
+    {
+        var gallery = GalleryStates.All.Single(g => g.Name == "tailscale-on");
+        var settings = new AppSettings { Tailscale = new TailscaleSettings { ExitNode = new ExitNodeSetting { Id = "another" } } };
+        var view = StatusPresenter.Present(gallery.Snapshot, settings, GalleryStates.Now);
+        Assert.False(view.Status.Verified);
+        Assert.Equal(("Exit node changed", UiAction.Repair, UiAction.PickExitNode),
+            (view.Status.Headline, view.Status.Action, view.Status.SecondaryAction));
+        Assert.Equal("another device online", view.Activity[1].Value);
+    }
+
+    [Fact]
+    public void Uncertain_first_launch_offers_explicit_choices_instead_of_startup_countdown()
+    {
+        var gallery = GalleryStates.All.Single(g => g.Name == "direct");
+        var view = StatusPresenter.Present(gallery.Snapshot with { State = new AwaitingModeChoiceState() },
+            gallery.Settings, GalleryStates.Now);
+        Assert.Equal("Choose a connection", view.Status.Headline);
+        Assert.False(view.Status.Verified);
+        Assert.Equal(new FooterView("Turn both off", UiAction.SwitchDirect, true), view.Footer);
     }
 
     [Fact]
@@ -124,6 +147,19 @@ public class StatusPresenterTests
         Assert.Equal("Failed", view.Tailscale.PillText);
         Assert.Equal(TileState.On, view.Astrill.State);
         Assert.True(view.Tray.NeedsAttention);
+    }
+
+    [Fact]
+    public void Failure_shows_observed_direct_traffic_and_unknown_when_probes_fail()
+    {
+        var gallery = GalleryStates.All.Single(g => g.Name == "direct");
+        var failed = gallery.Snapshot with { State = new FailedState(VpnMode.Astrill, "Stop", "Service failed", null, true) };
+        var direct = StatusPresenter.Present(failed, gallery.Settings, GalleryStates.Now);
+        Assert.Equal("Traffic is direct. Service failed.", direct.Status.Meta);
+        var unknown = StatusPresenter.Present(failed with { System = failed.System! with { ProbeErrors = ["routes"] } },
+            gallery.Settings, GalleryStates.Now);
+        Assert.Equal("Current connection unknown. Service failed.", unknown.Status.Meta);
+        Assert.False(unknown.Status.Verified);
     }
 
     [Fact]

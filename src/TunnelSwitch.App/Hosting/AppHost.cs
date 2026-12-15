@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Serilog;
 using Serilog.Events;
+using TunnelSwitch.Core.Installation;
 using TunnelSwitch.Core.Monitoring;
 using TunnelSwitch.Core.Ports;
 using TunnelSwitch.Core.Probing;
@@ -150,6 +151,9 @@ public static class AppHost
         services.AddSingleton<StartupReconciler>();
         services.AddSingleton<IStartupOwnership, StartupOwnership>();
         services.AddSingleton<ScheduledTaskManager>();
+        services.AddSingleton<ILogonTask>(sp => sp.GetRequiredService<ScheduledTaskManager>());
+        services.AddSingleton<IInstallEnvironment, WindowsInstallEnvironment>();
+        services.AddSingleton<InstallationDoctor>();
     }
 
     private static void TryLoadReadOnly(SettingsStore store, string path)
