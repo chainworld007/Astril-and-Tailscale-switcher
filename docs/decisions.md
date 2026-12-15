@@ -1,5 +1,11 @@
 # Tunnel Switch validation record
 
+## Preview 0.1.3 · 2026-12-15
+
+The Release build completed with zero warnings and errors. `dotnet test --solution TunnelSwitch.slnx -c Release` passed all 400 tests across three projects, with zero failures or skips. The unsigned x64 MSI matched its SHA-256 sidecar.
+
+This release adds the installation check (`--check-install [--fix]`, Settings → Installation, and a startup notice). It also fixes two Astrill problems seen in the Dec 14–15 logs. Switching from Astrill to Tailscale failed at "Close Astrill" because the app checked the process list once, just after killing Astrill. Switching to Astrill needed a second hotkey press because Astrill ignored a press sent 3 s after launch. Both fixes passed simulated and unit tests only. Verify them with live switches. The log line "Astrill registered … after N ms" records how long Astrill took.
+
 ## Preview 0.1.2 · 2026-12-15
 
 The Release build completed with zero warnings and errors. `dotnet test --solution TunnelSwitch.slnx -c Release` passed all 342 tests across three projects, with zero failures or skips. The packaged app rendered 56 images matching the baselines byte for byte. The unsigned x64 MSI matched its SHA-256 sidecar.
